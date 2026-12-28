@@ -114,6 +114,7 @@ const SETUP_LOGIN_LOCKED_UNTIL = "setup:login_locked_until";
 const SETUP_MUTED = "setup:muted";
 const LAST_SYNC_AT = "last_sync_at";
 const LAST_SYNC_ERROR = "last_sync_error";
+export const T3_SETUP_ERROR = "t3_setup_error";
 
 function sendTarget(target: string | null | undefined): string {
   if (typeof target !== "string") return DEFAULT_SEND_TARGET;
@@ -294,6 +295,7 @@ function parseRedirectUris(raw: string | null): string[] {
 
 export class SqlStore implements McpOAuthStore {
   private depth = 0;
+  private t3AuthEpoch = 0;
   private readonly sql: CfSqlStorage;
 
   constructor(sql: CfSqlStorage) {
@@ -1088,6 +1090,32 @@ export class SqlStore implements McpOAuthStore {
     this.run("DELETE FROM oauth_kv WHERE key = ?", key);
   }
 
+  // Drops everything bound to the connected T3 host. The saved T3 URL and webhook setup stay.
+  clearT3Auth(): void {
+    this.transaction(() => {
+      this.run("DELETE FROM oauth_kv");
+      this.run("DELETE FROM subscription");
+      this.run("DELETE FROM cursor");
+      this.deleteMeta([
+        SETUP_ENVIRONMENT_ID,
+        SETUP_ENVIRONMENT_LABEL,
+        "auth_status",
+        "auth_error_status",
+        "auth_error_at",
+        "reauth_alert_sent_at",
+        "active_ingress",
+        LAST_SYNC_AT,
+        LAST_SYNC_ERROR,
+        T3_SETUP_ERROR,
+      ]);
+    });
+    this.t3AuthEpoch += 1;
+  }
+
+  t3AuthGeneration(): number {
+    return this.t3AuthEpoch;
+  }
+
   getSetupOverrides(): SetupOverrides {
     const result: SetupOverrides = {};
     const t3McpUrl = this.getMeta(SETUP_T3_MCP_URL);
@@ -1264,6 +1292,7 @@ export class SqlStore implements McpOAuthStore {
   recordLastSync(at: string, errorCode: string): void {
     this.setMeta(LAST_SYNC_AT, at);
     this.setMeta(LAST_SYNC_ERROR, safeSyncError(errorCode) ?? "");
+    if (errorCode === "") this.deleteMeta([T3_SETUP_ERROR]);
   }
 
   lastSyncView(): { lastSyncAt: string | null; lastSyncError: string | null } {

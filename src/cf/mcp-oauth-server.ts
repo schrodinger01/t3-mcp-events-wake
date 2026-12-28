@@ -435,6 +435,7 @@ input[type="password"], input[type="url"], input[type="text"], select {
   color: var(--text);
 }
 .wake { margin-block: 1rem; }
+.masked-secret { -webkit-text-security: disc; }
 .wake summary { cursor: pointer; min-block-size: 3rem; display: flex; align-items: center; }
 .check { display: flex; gap: 0.5rem; align-items: center; min-block-size: 3rem; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
@@ -1281,7 +1282,7 @@ function wakeSection(copy: PageCopy, draft: ConsentWakeDraft): string {
 <p class="hint">${escapeHtml(copy.wakeHint)}</p>
 <div class="field"><label for="wake-kind">${escapeHtml(copy.wakeKindLabel)}</label><select id="wake-kind" name="wake_kind">${wakeKindOptions(copy, draft.kind)}</select></div>
 <div class="field"><label for="wake-url">${escapeHtml(copy.wakeUrlLabel)}</label><input id="wake-url" name="wake_url" type="url" inputmode="url" autocomplete="off" spellcheck="false" value="${escapeHtml(draft.url)}"></div>
-<div class="field"><label for="wake-secret">${escapeHtml(copy.wakeSecretLabel)}</label><input id="wake-secret" name="wake_secret" type="password" autocomplete="off" value=""></div>
+<div class="field"><label for="wake-secret">${escapeHtml(copy.wakeSecretLabel)}</label><input id="wake-secret" name="wake_secret" type="text" class="masked-secret" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" value=""></div>
 <div class="field"><label for="wake-chat">${escapeHtml(copy.wakeChatLabel)}</label><input id="wake-chat" name="wake_chat" type="text" autocomplete="off" spellcheck="false" value="${escapeHtml(draft.chatId)}"></div>
 <label class="check"><input id="wake-test" name="wake_test" type="checkbox" value="1"${checked}> ${escapeHtml(copy.wakeTestLabel)}</label>
 </details>`;
