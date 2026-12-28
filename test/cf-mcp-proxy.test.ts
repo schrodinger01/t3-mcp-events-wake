@@ -231,7 +231,7 @@ function jsonResponse(body: unknown, headers: Record<string, string> = {}): Resp
 test("parseCfConfig proxy defaults, no admin fallback, deny list, and redaction", () => {
   const defaults = parseCfConfig({} as unknown as CfEnv);
   assert.equal(defaults.enableMcpProxy, false);
-  assert.deepEqual(defaults.mcpProxyDenyTools, []);
+  assert.deepEqual(defaults.mcpProxyDenyTools, ["pull_request_merge", "pull_request_create", "t3_project_delete"]);
   assert.equal(defaults.mcpProxySecret, "");
 
   const disabled = parseCfConfig({ ENABLE_MCP_PROXY: "false", ADMIN_SECRET: ADMIN } as unknown as CfEnv);

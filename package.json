@@ -18,6 +18,7 @@
   "scripts": {
     "start": "node --experimental-strip-types src/cli.ts",
     "serve": "node --experimental-strip-types src/node/main.ts",
+    "channels": "node --experimental-strip-types src/cli.ts channels",
     "test": "node --experimental-strip-types --test --test-reporter spec test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint ."

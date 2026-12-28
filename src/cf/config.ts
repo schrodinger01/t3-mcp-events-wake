@@ -41,6 +41,9 @@ export type CfConfig = {
   setupClaimCode?: string;
 };
 
+/** Denied on /mcp until /setup saves a list or MCP_PROXY_DENY_TOOLS names tools. */
+export const DEFAULT_MCP_PROXY_DENY_TOOLS = ["pull_request_merge", "pull_request_create", "t3_project_delete"] as const;
+
 const TARGET_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
 function envString(env: CfEnv, key: string): string | undefined {
@@ -153,6 +156,12 @@ function stripSlash(value: string): string {
   return value.endsWith("/") ? value.slice(0, -1) : value;
 }
 
+// cf-init writes an empty value, so blank means unset.
+function denyToolsFrom(value: string | undefined): string[] {
+  const names = list(value);
+  return names.length > 0 ? names : [...DEFAULT_MCP_PROXY_DENY_TOOLS];
+}
+
 export function parseCfConfig(env: CfEnv): CfConfig {
   return {
     t3McpUrl: envString(env, "T3_MCP_URL") ?? "",
@@ -195,7 +204,7 @@ export function parseCfConfig(env: CfEnv): CfConfig {
     retentionDays: nonNegative(envString(env, "RETENTION_DAYS"), 30, "RETENTION_DAYS"),
     enableMcpProxy: flag(envString(env, "ENABLE_MCP_PROXY")),
     mcpProxySecret: envString(env, "MCP_PROXY_SECRET") ?? "",
-    mcpProxyDenyTools: list(envString(env, "MCP_PROXY_DENY_TOOLS")),
+    mcpProxyDenyTools: denyToolsFrom(envString(env, "MCP_PROXY_DENY_TOOLS")),
     setupClaimCode: envString(env, "SETUP_CLAIM_CODE") ?? "",
   };
 }

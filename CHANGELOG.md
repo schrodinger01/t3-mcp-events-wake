@@ -4,6 +4,8 @@ Behavior notes per release. Setup and reference docs describe only the current b
 
 ## Unreleased
 
+- Until `/setup` saves a deny list or `MCP_PROXY_DENY_TOOLS` names tools, `/mcp` denies `pull_request_merge`, `pull_request_create`, and `t3_project_delete`, and Step 3 shows them checked. A saved list, including an empty one, is kept.
+- `channels export` and `channels import` move the default and per-bot wake channels, with their secrets, between `npm run serve` SQLite databases. Bundles can be encrypted with a passphrase.
 - Saving a different T3 MCP URL in Step 1 clears the old T3 OAuth state, environment id and label, subscriptions, and cursors. `POST /setup/api/t3/reset` does the same from the **Reset Step 1 Authorization** button.
 - Failures on `/oauth/start` and `/oauth/callback` report the failing stage and a sanitized upstream error. `GET /setup/api/state` includes the latest one as `t3Error`.
 - The optional wake secret on the `/mcp` OAuth consent page is a CSS-masked text input, so password managers do not fill it with a saved login password.

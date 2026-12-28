@@ -116,6 +116,7 @@ function helpText(): string {
     "  cf-init              Write wrangler.local.toml and optionally deploy the Worker",
     "  doctor               Check config, token file, lock, store, and MCP readiness",
     "  service              Print, install, or remove a user service unit",
+    "  channels             Export or import wake channels in the serve SQLite database",
     "",
     "register and unregister flags:",
     "  --environment-id     Environment id. Defaults to ENVIRONMENT_ID",
@@ -159,7 +160,7 @@ function helpText(): string {
     "  --auto-enroll-all    Write AUTO_ENROLL_ENVIRONMENT_IDS. This is the default",
     "  --no-auto-enroll     Omit AUTO_ENROLL_ENVIRONMENT_IDS",
     "  --enable-mcp-proxy   Set ENABLE_MCP_PROXY to true",
-    "  --deny-tools         Comma-separated MCP_PROXY_DENY_TOOLS. Default empty",
+    "  --deny-tools         Comma-separated MCP_PROXY_DENY_TOOLS. Empty uses the built-in default",
     "  --webhook-url        Wake URL. Required with --deploy. Must be https://",
     "  --webhook-secret     Wake secret. Required with --deploy. Never written to the toml",
     "  --deploy             Deploy, push secrets on stdin, ping, and print the OAuth URL",
@@ -182,6 +183,19 @@ function helpText(): string {
     "  --dir                Service directory. Tests should pass a temporary directory",
     "  --dry-run            Print the target path and rendered text",
     "  --apply              Run systemctl --user or launchctl",
+    "",
+    "channels subcommands:",
+    "  channels export      Write the default and per-bot channels, with secrets, as JSON",
+    "  channels import      Read that JSON from stdin and save it in one transaction",
+    "",
+    "channels flags:",
+    "  --db                 SQLite path. Defaults to WAKE_SQLITE_PATH, then ./data/t3-wake.sqlite",
+    "  --out                export: write a new mode 0600 file instead of stdout",
+    "  --passphrase-env     Environment variable holding the encryption passphrase",
+    "  --passphrase-file    File holding the encryption passphrase",
+    "  --stdin              import: read stdin. This is the default",
+    "  --mode               import: merge (default) or replace",
+    "  --dry-run            import: validate and summarize without saving",
   ].join("\n");
 }
 
@@ -381,6 +395,11 @@ function logReauth(log: { log(line: string): void }, status: 401 | 403): void {
 }
 
 export async function main(argv: readonly string[], env: NodeJS.ProcessEnv, cwd: string): Promise<number> {
+  // Parsed separately so no argument is echoed, and loaded lazily so the daemon does not need node:sqlite.
+  if (argv[0] === "channels") {
+    const { runChannelsCli } = await import("./node/channels-cli.ts");
+    return runChannelsCli(argv.slice(1), env, cwd);
+  }
   const parsed = parse(argv);
   if (parsed.command === "help") {
     process.stdout.write(`${helpText()}\n`);
