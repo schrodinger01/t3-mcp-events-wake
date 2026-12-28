@@ -94,6 +94,7 @@ The bridge only delivers. The routine prompt decides what happens next.
 ## Links
 
 - [deploy/cloudflare.md](deploy/cloudflare.md): Worker routes, secrets, the `/setup` controls, and the optional `/mcp` proxy
+- [deploy/vps/README.md](deploy/vps/README.md): run the Worker features on your own VPS with `npm run serve`
 - [docs/node-cli.md](docs/node-cli.md): `init`, `doctor`, `service`, `cf-init`, `register`, `replay`, `status`, the env file, systemd, launchd, Docker Compose
 - [docs/protocol.md](docs/protocol.md): MCP Events, notice classes, webhook JSON, dedup, cooldown, security model
 - [docs/config-reference.generated.md](docs/config-reference.generated.md): every setting the code reads

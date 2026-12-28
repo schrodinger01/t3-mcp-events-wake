@@ -94,6 +94,7 @@ Worker 把 HTTP 200 到 299 视为接收成功，并且不会跟随重定向。B
 ## 链接
 
 - [deploy/cloudflare.md](deploy/cloudflare.md)：Worker 路由、密钥、`/setup` 控件和可选 `/mcp` 代理
+- [deploy/vps/README.md](deploy/vps/README.md)：用 `npm run serve` 在自己的 VPS 上运行 Worker 的完整功能
 - [docs/node-cli.md](docs/node-cli.md)：`init`、`doctor`、`service`、`cf-init`、`register`、`replay`、`status`、环境文件、systemd、launchd、Docker Compose
 - [docs/protocol.md](docs/protocol.md)：MCP Events、通知分类、Webhook JSON、去重、冷却、安全模型
 - [docs/config-reference.generated.md](docs/config-reference.generated.md)：代码读取的全部设置

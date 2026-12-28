@@ -2,6 +2,10 @@
 
 Behavior notes per release. Setup and reference docs describe only the current behavior: [README.md](README.md), [deploy/cloudflare.md](deploy/cloudflare.md), and [docs/node-cli.md](docs/node-cli.md).
 
+## Unreleased
+
+- `npm run serve` runs the Cloudflare Worker runtime as a Node.js HTTP server with a local SQLite file. Deployment templates are in `deploy/vps/`.
+
 ## v0.9.2
 
 Pre-OSS hygiene, a public health check, registration clears, and Worker robustness.

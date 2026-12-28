@@ -21,6 +21,7 @@ Do not edit by hand. `test/agent-text-contract.test.ts` fails when this file dri
 | `GROK_BOT_WEBHOOK_SECRET_FILE` | `src/config.ts` |
 | `GROK_BOT_WEBHOOK_URL` | `src/cf/config.ts`, `src/config.ts` |
 | `HOME` | `src/service.ts` |
+| `HOST` | `src/node/server.ts` |
 | `INCLUDE_SUBAGENT_CHILDREN` | `src/cf/config.ts`, `src/config.ts` |
 | `INGRESS_MODE` | `src/cf/config.ts` |
 | `MAX_FAILURES_PER_HOUR` | `src/config.ts` |
@@ -37,6 +38,7 @@ Do not edit by hand. `test/agent-text-contract.test.ts` fails when this file dri
 | `POLL_MAX_AGE_MS` | `src/config.ts` |
 | `POLL_MAX_EVENTS` | `src/cf/config.ts`, `src/config.ts` |
 | `POLL_MIN_INTERVAL_MS` | `src/config.ts` |
+| `PORT` | `src/node/server.ts` |
 | `PUBLIC_BASE_URL` | `src/cf/config.ts` |
 | `REAUTH_ALERT_ENABLED` | `src/cf/config.ts`, `src/config.ts` |
 | `REGISTRY_PATH` | `src/config.ts` |
@@ -47,6 +49,7 @@ Do not edit by hand. `test/agent-text-contract.test.ts` fails when this file dri
 | `T3_MCP_URL` | `src/cf/config.ts`, `src/config.ts` |
 | `T3_WAKE_SUPERVISED` | `src/cli.ts` |
 | `WAKE_BRIDGE` | `src/cf/index.ts` |
+| `WAKE_SQLITE_PATH` | `src/node/server.ts` |
 | `WEBHOOK_CHAT_ID` | `src/config.ts` |
 | `WEBHOOK_KIND` | `src/config.ts` |
 | `WEBHOOK_SECRET` | `src/cf/config.ts`, `src/config.ts` |
