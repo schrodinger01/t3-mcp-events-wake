@@ -83,6 +83,9 @@ function watchFromWebhook(selection: WebhookSelection): PollSelection["watch"] {
   return "absent";
 }
 
+class StaleSyncError extends Error {}
+type Guard = () => void;
+
 export type SyncDeps = {
   store: SqlStore;
   clock: Clock;
@@ -91,7 +94,7 @@ export type SyncDeps = {
   live(): CfConfig;
   logLine(line: string): void;
   openSession(): Promise<BridgeSession>;
-  noteReauth(status: 401 | 403): Promise<void>;
+  noteReauth(status: 401 | 403, generation?: number): Promise<void>;
 };
 
 export class SyncEngine {
@@ -294,36 +297,51 @@ export class SyncEngine {
     let syncError = "";
     let stage: T3Stage = "sync";
     const generation = this.store.t3AuthGeneration();
+    // A Step 1 reset or T3 URL change during this pass makes everything it fetched stale.
+    const guard: Guard = () => {
+      if (generation !== this.store.t3AuthGeneration()) throw new StaleSyncError("T3 authorization was reset");
+    };
     try {
       this.pruneIfDue();
       await this.delivery.drain();
+      guard();
       stage = "connect";
       session = await this.deps.openSession();
+      guard();
       stage = "environment";
-      await this.discoverEnvironment(session, generation);
-      await this.autoEnroll(session);
+      await this.discoverEnvironment(session, guard);
+      await this.autoEnroll(session, guard);
+      guard();
       stage = "events_list";
       const listed = await session.listEvents();
+      guard();
       if (this.webhookReady(listed)) {
         stage = "subscribe";
-        await this.subscribeAll(session, listed);
+        await this.subscribeAll(session, listed, guard);
+        guard();
         this.store.setMeta("active_ingress", "webhook");
         return { ingress: "webhook", auth: "ok" };
       }
       stage = "poll";
-      await this.pollPass(session, listed);
+      await this.pollPass(session, listed, guard);
+      guard();
       this.store.setMeta("active_ingress", "poll");
       if (this.store.listRegistrations().length > 0) await this.armPoll();
       return { ingress: "poll", auth: "ok" };
     } catch (error) {
+      if (error instanceof StaleSyncError || generation !== this.store.t3AuthGeneration()) {
+        this.logLine("sync abandoned, T3 authorization was reset");
+        const auth = this.store.authView().status === "ok" ? "ok" : "reauth_required";
+        return { ingress: "skipped", auth };
+      }
       if (error instanceof ReauthRequiredError) {
         syncError = "reauth_required";
-        await this.deps.noteReauth(error.status);
+        await this.deps.noteReauth(error.status, generation);
         return { ingress: "skipped", auth: "reauth_required" };
       }
       if (UnauthorizedError.isInstance(error)) {
         syncError = "reauth_required";
-        await this.deps.noteReauth(401);
+        await this.deps.noteReauth(401, generation);
         return { ingress: "skipped", auth: "reauth_required" };
       }
       syncError = "sync_failed";
@@ -352,7 +370,7 @@ export class SyncEngine {
     return next;
   }
 
-  private async subscribeAll(session: BridgeSession, listed: readonly ListedEventType[]): Promise<void> {
+  private async subscribeAll(session: BridgeSession, listed: readonly ListedEventType[], guard: Guard): Promise<void> {
     const selection = selectWebhookTypes(listed);
     const secret = this.ensureSigningSecret();
     const args = subscriptionArguments(this.live(), this.store.listRegistrations());
@@ -371,6 +389,7 @@ export class SyncEngine {
           }),
         ),
       );
+      guard();
       this.store.saveSubscription({
         eventType: name,
         subscriptionId: result.id,
@@ -383,13 +402,13 @@ export class SyncEngine {
       this.logLine(`subscribe type=${name} truncated=${result.truncated}`);
     }
     if (truncated) {
-      await this.compensate(session, watchFromWebhook(selection));
+      await this.compensate(session, watchFromWebhook(selection), guard);
     } else if (this.store.listRegistrations().some((registration) => !registration.snapshotted)) {
-      await this.compensate(session, watchFromWebhook(selection), true);
+      await this.compensate(session, watchFromWebhook(selection), guard, true);
     }
   }
 
-  private async pollPass(session: BridgeSession, listed: readonly ListedEventType[]): Promise<void> {
+  private async pollPass(session: BridgeSession, listed: readonly ListedEventType[], guard: Guard): Promise<void> {
     let selection: PollSelection;
     try {
       selection = selectPollTypes(listed);
@@ -400,6 +419,7 @@ export class SyncEngine {
     if (this.store.listRegistrations().length === 0) return;
     const args = subscriptionArguments(this.live(), this.store.listRegistrations());
     for (const name of selection.pollTypes) {
+      guard();
       let cursor = this.store.getCursor(name);
       let page: PollPage;
       try {
@@ -411,6 +431,7 @@ export class SyncEngine {
         });
       } catch (error) {
         if (!(error instanceof StaleCursorError)) throw error;
+        guard();
         this.logLine(`stale cursor type=${name}`);
         cursor = null;
         page = await session.poll({
@@ -420,9 +441,11 @@ export class SyncEngine {
           maxEvents: this.live().pollMaxEvents,
         });
       }
+      guard();
       if (page.truncated) {
         this.logLine(`truncated type=${name}`);
-        await this.compensate(session, selection.watch);
+        await this.compensate(session, selection.watch, guard);
+        guard();
       }
       const accepted = this.acceptPage(name, page, selection.watch);
       this.logLine(`poll type=${name} events=${page.events.length} accepted=${accepted} truncated=${page.truncated}`);
@@ -471,6 +494,7 @@ export class SyncEngine {
   private async compensate(
     session: BridgeSession,
     watch: PollSelection["watch"],
+    guard: Guard,
     onlyUnsnapshotted = false,
   ): Promise<void> {
     const now = iso(this.clock);
@@ -483,6 +507,7 @@ export class SyncEngine {
         environmentId: registration.environmentId,
         threadId: registration.threadId,
       });
+      guard();
       if (!read.available) {
         this.logLine("thread snapshot skipped, t3_thread_read is unavailable");
         continue;
@@ -524,7 +549,7 @@ export class SyncEngine {
     this.store.pruneHistory(before);
   }
 
-  private async autoEnroll(session: BridgeSession): Promise<void> {
+  private async autoEnroll(session: BridgeSession, guard: Guard): Promise<void> {
     const rules = this.live().enrollment;
     if (!enrollmentConfigured(rules)) return;
     const nowMs = this.clock.now();
@@ -535,6 +560,7 @@ export class SyncEngine {
         environmentId: this.live().environmentId,
         projectIds: rules.projectIds,
       });
+      guard();
       if (!listed.available) {
         this.noteListSkip();
         return;
@@ -576,7 +602,10 @@ export class SyncEngine {
       });
       if (added > 0) this.logLine(`auto-enroll added=${added}`);
     } catch (error) {
-      if (error instanceof ReauthRequiredError || UnauthorizedError.isInstance(error)) throw error;
+      if (error instanceof StaleSyncError || error instanceof ReauthRequiredError || UnauthorizedError.isInstance(error)) {
+        throw error;
+      }
+      guard();
       this.noteListSkip();
     }
   }
@@ -592,11 +621,12 @@ export class SyncEngine {
     this.notedListSkip = false;
   }
 
-  private async discoverEnvironment(session: BridgeSession, generation: number): Promise<void> {
+  private async discoverEnvironment(session: BridgeSession, guard: Guard): Promise<void> {
     if (!isPlaceholderUuid(this.live().environmentId)) return;
     if (!session.readEnvironment) return;
     const found = await session.readEnvironment();
-    if (!found.available || generation !== this.store.t3AuthGeneration()) return;
+    guard();
+    if (!found.available) return;
     const environmentId = found.environmentId?.trim() ?? "";
     if (environmentId.length === 0 || isPlaceholderUuid(environmentId)) return;
     const patch: SetupOverrides = { environmentId };

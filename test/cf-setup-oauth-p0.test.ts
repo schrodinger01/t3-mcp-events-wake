@@ -20,6 +20,8 @@ import { renderSetupHtml } from "../src/cf/setup-ui.ts";
 import { sanitizeT3Message } from "../src/cf/t3-setup-error.ts";
 import { WakeBridgeRuntime, type BridgeSession, type FinishAuth, type SessionFactory } from "../src/cf/worker-core.ts";
 import { NodeSqliteStorage } from "../src/node/sqlite.ts";
+import { emptyRegistration } from "../src/registration-state.ts";
+import { ReauthRequiredError } from "../src/session.ts";
 
 const PUBLIC = "https://wake.example";
 const T3 = "https://windows-t3.example/mcp";
@@ -396,6 +398,160 @@ test("T3 error text drops credentials, query strings, and stack traces", () => {
     assert.equal(text.includes(leaked), false, leaked);
   }
   assert.equal(sanitizeT3Message("x ".repeat(1000), []).length, 400);
+});
+
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, opened };
+}
+
+async function resetDuring<T>(runtime: WakeBridgeRuntime, entered: Promise<void>, release: () => void, run: () => Promise<T>, path = "/setup/api/t3/reset") {
+  const pending = run();
+  await entered;
+  const body = path === "/setup/api/t3" ? { t3McpUrl: OTHER_T3 } : {};
+  assert.equal((await runtime.fetch(post(path, body))).status, 200);
+  release();
+  return pending;
+}
+
+function assertNothingWrittenBack(runtime: WakeBridgeRuntime) {
+  assertCleared(runtime);
+  assert.deepEqual(runtime.store.lastSyncView(), { lastSyncAt: null, lastSyncError: null });
+  assert.equal(runtime.store.getMeta("t3_setup_error"), null);
+  assert.equal(runtime.store.reauthAlertSentAt(), null);
+}
+
+test("a sync in flight during a reset does not write back subscription, cursor, or ingress", async () => {
+  for (const path of ["/setup/api/t3/reset", "/setup/api/t3"]) {
+    const entered = gate();
+    const release = gate();
+    let subscribes = 0;
+    const runtime = runtimeWith({
+      sessionFactory: async () =>
+        session({
+          subscribe: async () => {
+            subscribes += 1;
+            entered.open();
+            await release.opened;
+            return { id: "stale-sub", cursor: "stale-cursor", truncated: false };
+          },
+        }),
+    });
+    seedAuth(runtime);
+    const result = await resetDuring(runtime, entered.opened, release.open, () => runtime.syncTick(), path);
+    assert.equal(result.ingress, "skipped");
+    assert.equal(subscribes, 1);
+    assertNothingWrittenBack(runtime);
+  }
+});
+
+test("a poll in flight during a reset does not write back its cursor or ingress", async () => {
+  const entered = gate();
+  const release = gate();
+  const runtime = runtimeWith({
+    config: { ingressMode: "poll" },
+    sessionFactory: async () =>
+      session({
+        listEvents: () =>
+          Promise.resolve([
+            { name: "thread.run_settled", delivery: ["poll"] },
+            { name: "thread.needs_input", delivery: ["poll"] },
+          ]),
+        poll: async () => {
+          entered.open();
+          await release.opened;
+          return { events: [], cursor: "stale-cursor", hasMore: false, truncated: false, nextPollMs: null };
+        },
+      }),
+  });
+  seedAuth(runtime);
+  runtime.store.upsertRegistration(
+    emptyRegistration({ environmentId: ENV, threadId: "t1", runId: null, projectId: null, title: null, link: null, registeredAt: WHEN }),
+  );
+  const result = await resetDuring(runtime, entered.opened, release.open, () => runtime.syncTick());
+  assert.equal(result.ingress, "skipped");
+  assertNothingWrittenBack(runtime);
+});
+
+test("a reauth or upstream failure from a reset sync is not recorded", async () => {
+  for (const failure of [new ReauthRequiredError(401), new Error("upstream broke")]) {
+    const entered = gate();
+    const release = gate();
+    const runtime = runtimeWith({
+      config: { reauthAlertEnabled: true },
+      sessionFactory: async () =>
+        session({
+          listEvents: async () => {
+            entered.open();
+            await release.opened;
+            throw failure;
+          },
+        }),
+    });
+    seedAuth(runtime);
+    const response = await resetDuring(runtime, entered.opened, release.open, () => runtime.fetch(get("/oauth/start")));
+    assert.equal(response.status, 502);
+    assert.match(((await response.json()) as Detail).error, /reset during sign-in/);
+    assertNothingWrittenBack(runtime);
+  }
+});
+
+test("a reset during the reauth alert or the OAuth callback leaves the new state alone", async () => {
+  const entered = gate();
+  const release = gate();
+  const runtime = new WakeBridgeRuntime({
+    sql: new NodeSqliteStorage(":memory:"),
+    config: config({ reauthAlertEnabled: true }),
+    fetchImpl: async () => {
+      entered.open();
+      await release.opened;
+      return new Response("{}", { status: 200 });
+    },
+    clock: { now: () => Date.parse(WHEN), sleep: async () => undefined },
+    sessionFactory: async () => {
+      throw new ReauthRequiredError(401);
+    },
+  });
+  seedAuth(runtime);
+  await resetDuring(runtime, entered.opened, release.open, () => runtime.syncTick());
+  assertNothingWrittenBack(runtime);
+
+  const callbackEntered = gate();
+  const callbackRelease = gate();
+  const callbackRuntime = runtimeWith({
+    finishAuth: async () => {
+      callbackEntered.open();
+      await callbackRelease.opened;
+    },
+  });
+  seedAuth(callbackRuntime);
+  const state = provider(callbackRuntime).state();
+  const response = await resetDuring(callbackRuntime, callbackEntered.opened, callbackRelease.open, () =>
+    callbackRuntime.fetch(new Request(`${PUBLIC}/oauth/callback?state=${state}&code=abc-code`)),
+  );
+  assert.equal(response.status, 409);
+  assertNothingWrittenBack(callbackRuntime);
+});
+
+test("T3 error text masks cookies, URL-encoded secrets, and Authorization token headers", () => {
+  const cases: Array<[string, string[]]> = [
+    ["upstream said Set-Cookie: sid=ab1; Path=/; HttpOnly", ["ab1"]],
+    ['{"set-cookie":"sid=cd2; Path=/"}', ["cd2"]],
+    ["bad request client_secret%3Dcs1%26grant_type%3Dcode", ["cs1"]],
+    ["next%3Faccess_token%3Dat1%26refresh_token%3drt1%26code%3Dcc1%26state%3Dss1", ["at1", "rt1", "cc1", "ss1"]],
+    ["client_secret%253Dcs2%2526x%253D1", ["cs2"]],
+    ["rejected Authorization: token tk1", ["tk1"]],
+    ['{"authorization":"token tk2"}', ["tk2"]],
+  ];
+  for (const [input, leaked] of cases) {
+    const text = sanitizeT3Message(input, []);
+    for (const value of leaked) assert.equal(text.includes(value), false, text);
+    assert.match(text, /\[redacted\]/);
+  }
+  assert.match(sanitizeT3Message("client_secret%3Dcs1%26grant_type%3Dcode", []), /grant_type%3Dcode/);
 });
 
 test("the setup page renders the Step 1 reset button and T3 failure details", () => {

@@ -183,7 +183,7 @@ export class WakeBridgeRuntime {
       live,
       logLine,
       openSession,
-      noteReauth: (status) => this.noteReauth(status),
+      noteReauth: (status, generation) => this.noteReauth(status, generation),
     });
     this.tools = new ProxyTools({
       store: this.store,
@@ -238,21 +238,26 @@ export class WakeBridgeRuntime {
     return secrets;
   }
 
-  private recordT3Error(error: unknown, fallback: T3Stage, extra: readonly (string | null)[]): T3SetupError {
+  private recordT3Error(
+    error: unknown,
+    fallback: T3Stage,
+    extra: readonly (string | null)[],
+    generation: number,
+  ): T3SetupError {
     const secrets = [
       ...this.secretValues().filter((value) => value !== this.config.publicBaseUrl),
       ...storedOAuthSecrets(this.store),
       ...extra.filter((value): value is string => value !== null),
     ];
     const detail = describeT3Error(error, fallback, secrets);
-    this.store.setMeta(T3_SETUP_ERROR, JSON.stringify(detail));
+    if (generation === this.store.t3AuthGeneration()) this.store.setMeta(T3_SETUP_ERROR, JSON.stringify(detail));
     this.logLine(`t3 setup failed stage=${detail.stage}`);
     return detail;
   }
 
-  private oauthStartFailure(request: Request, url: URL, error: unknown, fallback: T3Stage): Response {
+  private oauthStartFailure(request: Request, url: URL, error: unknown, fallback: T3Stage, generation: number): Response {
     if (error instanceof ReauthRequiredError) throw error;
-    const detail = this.recordT3Error(error, fallback, [url.searchParams.get("token")]);
+    const detail = this.recordT3Error(error, fallback, [url.searchParams.get("token")], generation);
     const accept = request.headers.get("accept") ?? "";
     if (accept.includes("text/html") && !accept.includes("application/json")) {
       return t3ErrorPage("Could not connect to T3.", detail, 502);
@@ -647,6 +652,10 @@ export class WakeBridgeRuntime {
     this.notePublicBase(url);
     if (!this.live().publicBaseUrl.startsWith("https://")) return json({ error: "PUBLIC_BASE_URL must be https" }, 400);
     let captured: URL | undefined;
+    const generation = this.store.t3AuthGeneration();
+    const reset = () => generation !== this.store.t3AuthGeneration();
+    const resetFailure = () =>
+      this.oauthStartFailure(request, url, new Error("T3 authorization was reset during sign-in"), "setup_t3", generation);
     const provider = this.provider((target) => {
       captured = target;
     });
@@ -658,15 +667,17 @@ export class WakeBridgeRuntime {
         if (error instanceof ReauthRequiredError || UnauthorizedError.isInstance(error)) {
           return json({ error: "unauthorized" }, 401);
         }
-        return this.oauthStartFailure(request, url, error, "connect");
+        return this.oauthStartFailure(request, url, error, "connect", generation);
       }
     }
+    if (reset()) return resetFailure();
     if (!captured) {
       try {
         await this.syncTick();
       } catch (error) {
-        return this.oauthStartFailure(request, url, error, "sync");
+        return this.oauthStartFailure(request, url, error, "sync", generation);
       }
+      if (reset()) return resetFailure();
       return new Response(
         '<!doctype html><title>Sign-in</title><p>Already signed in. You can close this tab.</p><meta http-equiv="refresh" content="1;url=/setup?oauth=ok"><a href="/setup?oauth=ok">Return to Setup</a>',
         { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
@@ -679,6 +690,14 @@ export class WakeBridgeRuntime {
   }
 
   private async oauthCallback(url: URL): Promise<Response> {
+    const generation = this.store.t3AuthGeneration();
+    const reset = () => generation !== this.store.t3AuthGeneration();
+    const resetFailure = () =>
+      t3ErrorPage(
+        "The sign-in request was rejected.",
+        { stage: "setup_t3", error: "T3 authorization was reset during sign-in" },
+        409,
+      );
     const provider = this.provider(() => undefined);
     try {
       assertCallbackState(url.searchParams, provider.currentState());
@@ -690,18 +709,20 @@ export class WakeBridgeRuntime {
     try {
       await this.finishAuth(provider, url.searchParams, this.live());
     } catch (error) {
-      const detail = this.recordT3Error(error, "oauth_callback", callbackSecrets);
+      const detail = this.recordT3Error(error, "oauth_callback", callbackSecrets, generation);
       return t3ErrorPage("The sign-in request was rejected.", detail, 400);
     }
+    if (reset()) return resetFailure();
     provider.clearOAuthState();
     this.store.clearAuthStatus();
     try {
       await this.syncTick();
     } catch (error) {
       if (error instanceof ReauthRequiredError) throw error;
-      const detail = this.recordT3Error(error, "sync", callbackSecrets);
+      const detail = this.recordT3Error(error, "sync", callbackSecrets, generation);
       return t3ErrorPage("Signed in to T3, but the first sync failed.", detail, 502);
     }
+    if (reset()) return resetFailure();
     return new Response(
       '<!doctype html><title>Sign-in</title><p>Signed in. You can close this tab.</p><meta http-equiv="refresh" content="1;url=/setup?oauth=ok"><a href="/setup?oauth=ok">Return to Setup</a>',
       { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
@@ -712,7 +733,9 @@ export class WakeBridgeRuntime {
     return this.sync.syncTick();
   }
 
-  private async noteReauth(status: 401 | 403): Promise<void> {
+  private async noteReauth(status: 401 | 403, generation = this.store.t3AuthGeneration()): Promise<void> {
+    const reset = () => generation !== this.store.t3AuthGeneration();
+    if (reset()) return;
     const at = iso(this.clock);
     this.store.setAuthFailure(status, at);
     this.logLine(`auth_status=reauth_required auth_error_status=${status}`);
@@ -738,6 +761,7 @@ export class WakeBridgeRuntime {
       url.searchParams.set("token", token);
       reauthUrl = url.toString();
     }
+    if (reset()) return;
     const body: ReauthAlertBody = {
       schemaVersion: 1,
       source: "daemon",
@@ -751,6 +775,7 @@ export class WakeBridgeRuntime {
     };
     try {
       const result = await this.delivery.deliverWake(null, body, `reauth:${this.live().environmentId}`);
+      if (reset()) return;
       if (result.outcome === "accepted") this.store.markReauthAlertSent(at);
       else this.logLine("reauth alert failed");
     } catch {

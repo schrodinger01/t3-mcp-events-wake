@@ -97,6 +97,15 @@ export function sanitizeT3Message(raw: string, secrets: readonly string[]): stri
   const ordered = [...secrets].filter((secret) => secret.length >= 4).sort((a, b) => b.length - a.length);
   const firstPart = redact(raw, ordered).slice(0, 4000).split(/\n\s+at\s/)[0] ?? "";
   let text = firstPart
+    .replace(/("?\b(?:set-)?cookie"?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\r\n"}]+)/gi, "$1[redacted]")
+    .replace(
+      /("?\b(?:proxy-)?authorization"?\s*[:=]\s*"?)(?:[A-Za-z][\w-]*\s+)?[^\s",;}]+/gi,
+      "$1[redacted]",
+    )
+    .replace(
+      /((?:^|[^A-Za-z0-9_]|%(?:25)?(?:26|3F))(?:access_token|refresh_token|id_token|client_secret|registration_access_token|code_verifier|password|passwd|secret|token|api[_-]?key|authorization|state|code)%(?:25)?3D)(?:(?!%(?:25)?26)[^\s&"',;}])+/gi,
+      "$1[redacted]",
+    )
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [redacted]")
     .replace(/\bwhsec_[A-Za-z0-9+/=_-]+/g, "[redacted]")
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "[redacted]")
