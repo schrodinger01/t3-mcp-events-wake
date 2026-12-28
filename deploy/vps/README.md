@@ -30,6 +30,28 @@ curl -fsS http://127.0.0.1:8787/healthz
 
 Check that `ExecStart` points at your `node` binary (`command -v node`). Set `SETUP_CLAIM_CODE` in the env file so nobody else can claim `/setup` first.
 
+## Install or upgrade with the script
+
+`scripts/install-node-service.sh` does the steps above and upgrades an existing install. Run it as root from a checkout. It picks the mode itself: an existing checkout in `/opt/t3-mcp-events-wake` or an existing unit means upgrade.
+
+```sh
+git clone https://github.com/schrodinger01/t3-mcp-events-wake.git
+cd t3-mcp-events-wake
+sudo scripts/install-node-service.sh --dry-run   # print the plan, change nothing
+sudo scripts/install-node-service.sh             # first install, or upgrade if already installed
+sudo scripts/install-node-service.sh --upgrade   # upgrade; fails if nothing is installed
+scripts/install-node-service.sh --help
+```
+
+- Checks for `node` (22.13 or newer), `git`, `npm`, `systemctl`, and `curl`. `--dry-run` works without root.
+- Creates the system user `t3wake` if missing. Sets `/var/lib/t3-mcp-events-wake` to `t3wake:t3wake` 0700, SQLite files to 0600, and `/etc/t3-mcp-events-wake` to `root:t3wake` 0750.
+- First install: clones into `/opt/t3-mcp-events-wake` (from the checkout you run it in, then fast-forwards to `origin/main`), runs `npm ci --omit=dev`, installs the hardened unit with your `node` path, enables and starts the service, and checks `/healthz`.
+- Upgrade: refuses to continue if the checkout has uncommitted changes. Backs up the SQLite database first, then runs `git fetch` and a fast-forward to `origin/main`. Runs `npm ci --omit=dev` only when `package.json` or `package-lock.json` changed or `node_modules` is missing. Updates the unit if it changed, restarts the service, and checks `/healthz`.
+- Backups go to `/var/lib/t3-mcp-events-wake/backups/t3-wake-<UTC timestamp>.sqlite` (directory 0700, file 0600, owned by `t3wake`). They use `node:sqlite` `VACUUM INTO`, so committed WAL rows are included. Treat them as secrets.
+- `server.env`: created from `server.env.example` only if missing. An existing file is never overwritten; the script only sets its mode to 0600. The script reads `HOST`, `PORT`, and `WAKE_SQLITE_PATH` from it without sourcing it, and never prints its contents.
+- The health check polls `http://<HOST>:<PORT>/healthz` for up to 30 seconds and expects 200 with `{"ok":true}`. On failure the script exits non-zero and prints `journalctl -u t3-mcp-events-wake -n 100 --no-pager`.
+- Paths, user, branch, and service name can be changed with flags such as `--install-dir`, `--data-dir`, `--config-dir`, `--user`, and `--branch`; see `--help`. The script does not configure Nginx, Caddy, or DNS.
+
 ## Reverse proxy
 
 Use one of:
