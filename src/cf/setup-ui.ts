@@ -1,3 +1,4 @@
+import { DEFAULT_MCP_PROXY_DENY_TOOLS } from "./config.ts";
 import { setupCopy } from "./setup-i18n.ts";
 function escapeAttr(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -170,7 +171,7 @@ details details > summary { font-weight: 600; }
   var passwordCreatedAt = document.body.dataset.passwordCreatedAt || "";
   var oauthOk = new URLSearchParams(location.search).get("oauth") === "ok";
   var oneTime = "";
-  var QUICK = ["pull_request_merge", "pull_request_create", "t3_project_delete"];
+  var QUICK = ${JSON.stringify(DEFAULT_MCP_PROXY_DENY_TOOLS)};
   var lang = "en";
   try {
     lang = /^zh\\b/i.test(navigator.language || "") ? "zh" : "en";

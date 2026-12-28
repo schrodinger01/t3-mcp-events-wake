@@ -209,6 +209,10 @@ npm start -- cf-init --deploy
 
 On a terminal, omitted values are prompted. `--deploy` asks for the webhook URL and secret when those flags are absent. `--yes` and `-y` never prompt. With `--deploy`, the command runs `wrangler deploy -c wrangler.local.toml`, pipes `ADMIN_SECRET`, `GROK_BOT_WEBHOOK_URL`, and `GROK_BOT_WEBHOOK_SECRET` to `wrangler secret put` on stdin, writes `ADMIN_SECRET` to gitignored `.env.cf-local` with mode 0600, POSTs `/admin/ping`, and prints the clickable authorization URL returned by `GET /oauth/start`. Open that URL and approve access. `--enable-mcp-proxy` also stores `MCP_PROXY_SECRET` in `.env.cf-local`. Secrets never appear in argv. The rest of the flag list, including the API-token TTL note for manual CI, is in [deploy/cloudflare.md](../deploy/cloudflare.md).
 
+## channels
+
+`channels export` and `channels import` work on the SQLite database of `npm run serve`, not on this daemon's store. See [deploy/vps/README.md](../deploy/vps/README.md#move-channels).
+
 ## register, status, and replay
 
 `ENVIRONMENT_ID` is the default environment id.

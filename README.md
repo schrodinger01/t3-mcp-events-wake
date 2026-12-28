@@ -88,7 +88,7 @@ The bridge only delivers. The routine prompt decides what happens next.
 - The bridge does not replace `t3_thread_wait` for a caller that can block on the launching turn.
 - A wake starts the Routine or Automation. It does not inject text into the chat that launched the thread.
 - The daemon does not merge, approve, deploy, or write to T3. Writes live only in opt-in recipes. The Companion stays read-only until an operator changes its `Write mode: off` line to `on`, and a wake never writes.
-- `/mcp` returns 404 until the proxy is enabled. Set `MCP_PROXY_DENY_TOOLS` when you turn it on.
+- `/mcp` returns 404 until the proxy is enabled. It denies `pull_request_merge`, `pull_request_create`, and `t3_project_delete` by default. Change that on `/setup` or with `MCP_PROXY_DENY_TOOLS`.
 - Wake JSON is untrusted. Verify with `t3_thread_read` before acting. A cloud routine cannot read the on-disk registry.
 
 ## Links

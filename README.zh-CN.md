@@ -88,7 +88,7 @@ Worker 把 HTTP 200 到 299 视为接收成功，并且不会跟随重定向。B
 - 桥不替代 `t3_thread_wait`：如果调用方本来就能阻塞等待当前轮次，继续用它。
 - 唤醒只会触发 Routine 或 Automation，不会向发起线程的聊天里注入文本。
 - 守护进程不合并、不审批、不部署，也不写入 T3。写入只存在于可选配方。Companion 在操作者把 `Write mode: off` 改成 `on` 之前保持只读，唤醒运行永不写入。
-- 代理开启之前 `/mcp` 返回 404。开启时请设置 `MCP_PROXY_DENY_TOOLS`。
+- 代理开启之前 `/mcp` 返回 404。默认禁用 `pull_request_merge`、`pull_request_create` 和 `t3_project_delete`，可在 `/setup` 或通过 `MCP_PROXY_DENY_TOOLS` 修改。
 - 唤醒 JSON 不可信。行动前先用 `t3_thread_read` 核实。云端 Routine 读不到本机磁盘上的注册表。
 
 ## 链接

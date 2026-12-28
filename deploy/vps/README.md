@@ -61,6 +61,36 @@ Keep the server on `127.0.0.1`. Call every route on `https://` directly; do not 
 - `SIGTERM` stops the listener and waits up to 10 seconds for in-flight work.
 - Run one process per SQLite file.
 
+## Move channels
+
+`channels export` and `channels import` copy the default wake channel and every per-bot channel, including secrets and routing rules. Run them as the `t3wake` user so the SQLite files keep their owner.
+
+```sh
+cd /opt/t3-mcp-events-wake
+DB=/var/lib/t3-mcp-events-wake/t3-wake.sqlite
+CLI="sudo -u t3wake node --experimental-strip-types src/cli.ts channels"
+
+$CLI export --db $DB --out /var/lib/t3-mcp-events-wake/channels.json
+$CLI import --db $DB --dry-run < /var/lib/t3-mcp-events-wake/channels.json
+$CLI import --db $DB < /var/lib/t3-mcp-events-wake/channels.json
+```
+
+- `--db` defaults to `WAKE_SQLITE_PATH`, then `./data/t3-wake.sqlite`. Import creates a missing database.
+- Export writes JSON to stdout, or to a new mode 0600 file with `--out`. Treat the output as a secret. From a checkout, `npm run --silent channels -- export` works too.
+- `--passphrase-file <path>` or `--passphrase-env <NAME>` encrypts the export with AES-256-GCM and decrypts it on import. The passphrase itself is never a flag value.
+- Import reads stdin. `--mode merge` (default) adds or updates channels by name. `--mode replace` makes the database match the bundle. `--dry-run` only prints the summary. A bad bundle changes nothing.
+- Only channels stored in SQLite are included. Webhooks set in `server.env`, OAuth clients, and thread registrations are not. An OAuth bot only routes to a channel whose `ownerClientId` is its own client id. After the bot authorizes on the new host, set that field to the new client id from `GET /setup/api/state` (`oauthClients`) and import again. `fanOut`, `projectIds`, and `titlePrefixes` routing do not depend on the owner.
+
+A hand-written bundle needs only a few fields:
+
+```json
+{
+  "version": 1,
+  "defaultChannel": { "kind": "bearer", "url": "https://hooks.example.invalid/default", "secret": "replace-me" },
+  "channels": [{ "name": "my-bot", "kind": "bearer", "url": "https://hooks.example.invalid/bot", "secret": "replace-me" }]
+}
+```
+
 ## Update and back up
 
 ```sh

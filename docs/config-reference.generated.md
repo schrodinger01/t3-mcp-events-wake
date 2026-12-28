@@ -49,7 +49,7 @@ Do not edit by hand. `test/agent-text-contract.test.ts` fails when this file dri
 | `T3_MCP_URL` | `src/cf/config.ts`, `src/config.ts` |
 | `T3_WAKE_SUPERVISED` | `src/cli.ts` |
 | `WAKE_BRIDGE` | `src/cf/index.ts` |
-| `WAKE_SQLITE_PATH` | `src/node/server.ts` |
+| `WAKE_SQLITE_PATH` | `src/node/channels-cli.ts`, `src/node/server.ts` |
 | `WEBHOOK_CHAT_ID` | `src/config.ts` |
 | `WEBHOOK_KIND` | `src/config.ts` |
 | `WEBHOOK_SECRET` | `src/cf/config.ts`, `src/config.ts` |
