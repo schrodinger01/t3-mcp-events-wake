@@ -5,9 +5,10 @@ import type { CfConfig } from "./config.ts";
 import { extraChannelView } from "./extra-channels.ts";
 import type { PingResult } from "./delivery.ts";
 import { botState, oauthClientState, setupAdoptDefault, setupDeleteBot, setupOAuthRevoke } from "./setup-oauth-admin.ts";
-import { setupChannels, setupChannelsDelete, setupProxy, setupT3, setupWebhook } from "./setup-config.ts";
+import { setupChannels, setupChannelsDelete, setupProxy, setupT3, setupT3Reset, setupWebhook } from "./setup-config.ts";
 import { renderSetupHtml } from "./setup-ui.ts";
-import type { RecentOutboxRow, SqlStore } from "./sql-store.ts";
+import { T3_SETUP_ERROR, type RecentOutboxRow, type SqlStore } from "./sql-store.ts";
+import { parseT3SetupError } from "./t3-setup-error.ts";
 import type { SyncResult } from "./worker-types.ts";
 import { json, readJson, targetLabel } from "./worker-util.ts";
 
@@ -25,6 +26,7 @@ export type SetupApiHost = {
   deliverPing(target: string | null): Promise<PingResult>;
   drain(): Promise<void>;
   syncTick(): Promise<SyncResult>;
+  resetT3Auth(): void;
 };
 
 type SetupHandler = (host: SetupApiHost, request: Request, url: URL) => Promise<Response>;
@@ -45,6 +47,7 @@ const SETUP_ROUTES: readonly SetupRoute[] = [
   { method: "POST", path: "/setup/api/logout", handler: setupLogout, requiresAuth: false, mutating: true },
   { method: "GET", path: "/setup/api/state", handler: setupState, requiresAuth: true, mutating: false },
   { method: "POST", path: "/setup/api/t3", handler: setupT3, requiresAuth: true, mutating: true },
+  { method: "POST", path: "/setup/api/t3/reset", handler: setupT3Reset, requiresAuth: true, mutating: true },
   { method: "POST", path: "/setup/api/webhook", handler: setupWebhook, requiresAuth: true, mutating: true },
   { method: "POST", path: "/setup/api/proxy", handler: setupProxy, requiresAuth: true, mutating: true },
   { method: "POST", path: "/setup/api/channels", handler: setupChannels, requiresAuth: true, mutating: true },
@@ -248,6 +251,7 @@ async function setupState(host: SetupApiHost): Promise<Response> {
     mcpProxyDenyTools: config.mcpProxyDenyTools,
     activeIngress: host.store.getMeta("active_ingress") ?? "idle",
     auth: host.store.authView(),
+    t3Error: parseT3SetupError(host.store.getMeta(T3_SETUP_ERROR)),
     subscriptions: host.store.listSubscriptions().map((row) => ({
       eventType: row.eventType,
       id: row.subscriptionId,

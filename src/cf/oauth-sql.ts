@@ -53,8 +53,39 @@ function randomState(): string {
   return bytesToBase64Url(bytes);
 }
 
+const SECRET_FIELDS = new Set([
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "client_secret",
+  "registration_access_token",
+  "codeVerifier",
+  "oauthState",
+]);
+
+export function storedOAuthSecrets(store: SqlStore): string[] {
+  const raw = store.getKv(OAUTH_KEY);
+  if (!raw) return [];
+  const found: string[] = [];
+  const walk = (value: unknown, depth: number): void => {
+    if (depth > 6 || value === null || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(value)) {
+      if (typeof child === "string") {
+        if (SECRET_FIELDS.has(key)) found.push(child);
+      } else walk(child, depth + 1);
+    }
+  };
+  try {
+    walk(JSON.parse(raw) as unknown, 0);
+  } catch {
+    return [];
+  }
+  return found;
+}
+
 export class SqlOAuthClientProvider implements OAuthClientProvider {
   private data: PersistedOAuth = {};
+  private readonly generation: number;
   private readonly store: SqlStore;
   private readonly metadata: OAuthClientMetadata;
   private readonly onRedirect: (authorizationUrl: URL) => void;
@@ -63,6 +94,7 @@ export class SqlOAuthClientProvider implements OAuthClientProvider {
     this.store = store;
     this.metadata = metadata;
     this.onRedirect = onRedirect;
+    this.generation = store.t3AuthGeneration();
     this.data = this.load();
   }
 
@@ -247,6 +279,8 @@ export class SqlOAuthClientProvider implements OAuthClientProvider {
   }
 
   private persist(): void {
+    // A session opened before a Step 1 reset must not write the old host's credentials back.
+    if (this.generation !== this.store.t3AuthGeneration()) return;
     this.store.setKv(OAUTH_KEY, JSON.stringify(this.data));
   }
 }

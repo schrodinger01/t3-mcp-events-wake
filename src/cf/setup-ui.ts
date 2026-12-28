@@ -1146,9 +1146,22 @@ details details > summary { font-weight: 600; }
     var t3 = urlField("t3-mcp-url", t("t3Url"), state.t3McpUrl);
     t3.input.required = true;
     var watch = check("watch-all", t("watchAll"), state.autoEnrollAll !== false);
-    var t3Error = el("p", { className: "error" });
+    var t3Error = el("p", { id: "t3-error", className: "error", role: "alert" });
     t3Error.hidden = true;
+    function showT3Failure(detail, status) {
+      var data = detail || {};
+      var parts = [];
+      if (typeof data.stage === "string" && data.stage) parts.push(data.stage);
+      if (typeof data.upstreamStatus === "number") parts.push("HTTP " + data.upstreamStatus);
+      else if (!data.stage && status) parts.push("HTTP " + status);
+      if (typeof data.upstreamCode === "number" || typeof data.upstreamCode === "string") parts.push(String(data.upstreamCode));
+      var reason = typeof data.error === "string" && data.error ? data.error : t("reachFail");
+      t3Error.textContent = t("t3ConnectFail") + (parts.length ? " (" + parts.join(" · ") + ")" : "") + ": " + reason;
+      t3Error.hidden = false;
+    }
+    if (state.t3Error && typeof state.t3Error.error === "string") showT3Failure(state.t3Error, 0);
     var t3Submit = el("button", { type: "submit", className: "primary", text: t("saveConnect") });
+    var t3Reset = el("button", { type: "button", id: "t3-reset", className: "ghost", text: t("resetT3") });
     var t3Form = el("form", { method: "post", action: "/setup/api/t3", "aria-labelledby": "step1-title" },
       el("h2", { id: "step1-title", text: t("step1Title") }),
       el("p", { className: "hint", text: t("t3Hint") }),
@@ -1164,16 +1177,38 @@ details details > summary { font-weight: 600; }
       t3.wrap,
       watch.wrap,
       t3Error,
-      t3Submit
+      el("div", { className: "actions" }, t3Submit, t3Reset)
     );
+    t3Reset.addEventListener("click", function () {
+      t3Reset.disabled = true;
+      api("/setup/api/t3/reset", {}).then(function (result) {
+        t3Reset.disabled = false;
+        if (!result.ok) {
+          say(t("resetT3Fail"));
+          return;
+        }
+        oauthOk = false;
+        say(t("resetT3Done"));
+        return load();
+      }).catch(function () {
+        t3Reset.disabled = false;
+        say(t("reachFail"));
+      });
+    });
     t3Form.addEventListener("submit", function (event) {
       event.preventDefault();
       t3Error.hidden = true;
       t3.input.removeAttribute("aria-invalid");
       t3Submit.disabled = true;
       api("/setup/api/t3", { t3McpUrl: t3.input.value.trim(), autoEnrollAll: watch.input.checked }).then(function (result) {
-        t3Submit.disabled = false;
+        if (!result.ok && result.status !== 400) {
+          t3Submit.disabled = false;
+          showT3Failure(result.data, result.status);
+          say(t("t3SaveFail"));
+          return;
+        }
         if (!result.ok) {
+          t3Submit.disabled = false;
           t3.input.setAttribute("aria-invalid", "true");
           t3Error.hidden = false;
           t3Error.textContent = t("t3UrlError");
@@ -1183,7 +1218,26 @@ details details > summary { font-weight: 600; }
         }
         if (result.data && result.data.t3McpUrl) t3.input.value = result.data.t3McpUrl;
         say(t("t3Saved"));
-        location.assign("/oauth/start");
+        return api("/oauth/start").then(function (started) {
+          var data = started.data || {};
+          if (!started.ok) {
+            t3Submit.disabled = false;
+            showT3Failure(data, started.status);
+            say(t("t3ConnectFail"));
+            return;
+          }
+          if (typeof data.authorizationUrl === "string" && data.authorizationUrl) {
+            var target = data.authorizationUrl.toLowerCase();
+            if (target.indexOf("https://") !== 0 && target.indexOf("http://") !== 0) {
+              t3Submit.disabled = false;
+              showT3Failure({}, 0);
+              return;
+            }
+            location.assign(data.authorizationUrl);
+            return;
+          }
+          location.assign("/setup?oauth=ok");
+        });
       }).catch(function () {
         t3Submit.disabled = false;
         say(t("reachFail"));

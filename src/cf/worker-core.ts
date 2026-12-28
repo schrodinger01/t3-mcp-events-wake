@@ -35,11 +35,12 @@ import {
   type SetupPasswordResult,
 } from "./mcp-oauth-server.ts";
 import { handleMcpProxy } from "./mcp-proxy.ts";
-import { assertCallbackState, SqlOAuthClientProvider } from "./oauth-sql.ts";
+import { assertCallbackState, SqlOAuthClientProvider, storedOAuthSecrets } from "./oauth-sql.ts";
 import { ProxyTools } from "./proxy-tools.ts";
 import { handleSetupApi, renderSetupPage, type SetupApiHost } from "./setup-api.ts";
-import { SqlStore } from "./sql-store.ts";
+import { SqlStore, T3_SETUP_ERROR } from "./sql-store.ts";
 import { SyncEngine } from "./sync.ts";
+import { describeT3Error, t3ErrorPage, type T3SetupError, type T3Stage } from "./t3-setup-error.ts";
 import type { FinishAuth, RuntimeOptions, SessionFactory, SyncResult } from "./worker-types.ts";
 import {
   asRecord,
@@ -206,10 +207,18 @@ export class WakeBridgeRuntime {
       deliverPing: (target) => this.delivery.deliverPing(target),
       drain: () => this.delivery.drain(),
       syncTick: () => this.syncTick(),
+      resetT3Auth: () => {
+        this.store.clearT3Auth();
+        this.sync.resetT3State();
+      },
     };
   }
 
   private logLine(line: string): void {
+    this.sink.log(redact(line, this.secretValues()));
+  }
+
+  private secretValues(): string[] {
     const signing = this.store.getSigningSecret();
     const saved = this.store.getSetupOverrides();
     const secrets = [...this.redactions];
@@ -226,7 +235,29 @@ export class WakeBridgeRuntime {
         if (value && value.length >= 4) secrets.push(value);
       }
     }
-    this.sink.log(redact(line, secrets));
+    return secrets;
+  }
+
+  private recordT3Error(error: unknown, fallback: T3Stage, extra: readonly (string | null)[]): T3SetupError {
+    const secrets = [
+      ...this.secretValues().filter((value) => value !== this.config.publicBaseUrl),
+      ...storedOAuthSecrets(this.store),
+      ...extra.filter((value): value is string => value !== null),
+    ];
+    const detail = describeT3Error(error, fallback, secrets);
+    this.store.setMeta(T3_SETUP_ERROR, JSON.stringify(detail));
+    this.logLine(`t3 setup failed stage=${detail.stage}`);
+    return detail;
+  }
+
+  private oauthStartFailure(request: Request, url: URL, error: unknown, fallback: T3Stage): Response {
+    if (error instanceof ReauthRequiredError) throw error;
+    const detail = this.recordT3Error(error, fallback, [url.searchParams.get("token")]);
+    const accept = request.headers.get("accept") ?? "";
+    if (accept.includes("text/html") && !accept.includes("application/json")) {
+      return t3ErrorPage("Could not connect to T3.", detail, 502);
+    }
+    return json(detail, 502, { "cache-control": "no-store" });
   }
 
   private sessionSigningSecret(): string {
@@ -627,16 +658,21 @@ export class WakeBridgeRuntime {
         if (error instanceof ReauthRequiredError || UnauthorizedError.isInstance(error)) {
           return json({ error: "unauthorized" }, 401);
         }
-        throw error;
+        return this.oauthStartFailure(request, url, error, "connect");
       }
     }
     if (!captured) {
-      await this.syncTick();
+      try {
+        await this.syncTick();
+      } catch (error) {
+        return this.oauthStartFailure(request, url, error, "sync");
+      }
       return new Response(
         '<!doctype html><title>Sign-in</title><p>Already signed in. You can close this tab.</p><meta http-equiv="refresh" content="1;url=/setup?oauth=ok"><a href="/setup?oauth=ok">Return to Setup</a>',
         { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
       );
     }
+    this.store.deleteMeta([T3_SETUP_ERROR]);
     const wantsJson = request.headers.get("accept")?.includes("application/json") === true;
     if (wantsJson) return json({ authorizationUrl: captured.toString() });
     return new Response(null, { status: 302, headers: { location: captured.toString() } });
@@ -650,14 +686,22 @@ export class WakeBridgeRuntime {
       return html("The sign-in request was rejected.", 400);
     }
     if (!this.finishAuth) return json({ error: "oauth unavailable" }, 501);
+    const callbackSecrets = [url.searchParams.get("code"), url.searchParams.get("state")];
     try {
       await this.finishAuth(provider, url.searchParams, this.live());
-    } catch {
-      return html("The sign-in request was rejected.", 400);
+    } catch (error) {
+      const detail = this.recordT3Error(error, "oauth_callback", callbackSecrets);
+      return t3ErrorPage("The sign-in request was rejected.", detail, 400);
     }
     provider.clearOAuthState();
     this.store.clearAuthStatus();
-    await this.syncTick();
+    try {
+      await this.syncTick();
+    } catch (error) {
+      if (error instanceof ReauthRequiredError) throw error;
+      const detail = this.recordT3Error(error, "sync", callbackSecrets);
+      return t3ErrorPage("Signed in to T3, but the first sync failed.", detail, 502);
+    }
     return new Response(
       '<!doctype html><title>Sign-in</title><p>Signed in. You can close this tab.</p><meta http-equiv="refresh" content="1;url=/setup?oauth=ok"><a href="/setup?oauth=ok">Return to Setup</a>',
       { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },

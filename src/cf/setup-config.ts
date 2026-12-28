@@ -15,12 +15,35 @@ import { json, readJson } from "./worker-util.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function t3UrlKey(value: string): string {
+  const normalized = normalizeT3McpUrl(value);
+  if (!normalized) return value.trim();
+  const parsed = new URL(normalized);
+  parsed.pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+  return parsed.toString();
+}
+
 export async function setupT3(host: SetupApiHost, request: Request): Promise<Response> {
+  try {
+    return await saveT3(host, request);
+  } catch {
+    return json({ error: "could not save the T3 settings", stage: "setup_t3" }, 500);
+  }
+}
+
+export async function setupT3Reset(host: SetupApiHost, request: Request): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return json({ error: "invalid json" }, 400);
+  host.resetT3Auth();
+  return json({ ok: true });
+}
+
+async function saveT3(host: SetupApiHost, request: Request): Promise<Response> {
   const body = await readJson(request);
   if (!body) return json({ error: "invalid json" }, 400);
   const rawT3 = typeof body.t3McpUrl === "string" ? body.t3McpUrl : "";
-  const t3McpUrl = normalizeT3McpUrl(rawT3);
-  if (!t3McpUrl) return json({ error: "t3McpUrl must be https" }, 400);
+  const normalized = normalizeT3McpUrl(rawT3);
+  if (!normalized) return json({ error: "t3McpUrl must be https" }, 400);
   if (Object.prototype.hasOwnProperty.call(body, "autoEnrollAll") && typeof body.autoEnrollAll !== "boolean") {
     return json({ error: "autoEnrollAll must be a boolean" }, 400);
   }
@@ -31,10 +54,18 @@ export async function setupT3(host: SetupApiHost, request: Request): Promise<Res
     }
     environmentId = body.environmentId;
   }
+  const previous = host.live();
+  const changed = t3UrlKey(previous.t3McpUrl) !== t3UrlKey(normalized);
+  // Keep the stored spelling so a trailing-slash edit cannot desync the cached OAuth resource.
+  const t3McpUrl = changed ? normalized : (normalizeT3McpUrl(previous.t3McpUrl) ?? normalized);
+  if (changed && environmentId?.toLowerCase() === previous.environmentId.toLowerCase()) environmentId = undefined;
   const patch: SetupOverrides = { t3McpUrl };
   if (typeof body.autoEnrollAll === "boolean") patch.autoEnrollAll = body.autoEnrollAll ? "true" : "false";
   if (environmentId) patch.environmentId = environmentId;
-  host.store.setSetupOverrides(patch);
+  host.store.transaction(() => {
+    if (changed) host.resetT3Auth();
+    host.store.setSetupOverrides(patch);
+  });
   const response: { ok: true; oauthStartUrl: "/oauth/start"; t3McpUrl?: string } = {
     ok: true,
     oauthStartUrl: "/oauth/start",

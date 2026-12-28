@@ -95,7 +95,7 @@ function mapError(error: unknown): Error {
   if (UnauthorizedError.isInstance(error)) return new ReauthRequiredError(401);
   if (error instanceof Error && isStaleCursorMessage(error.message)) return new StaleCursorError();
   if (SdkHttpError.isInstance(error) && (error.status >= 500 || error.status === 408 || error.status === 429)) {
-    return new Error("mcp http transient failure");
+    return new Error("mcp http transient failure", { cause: error });
   }
   return error instanceof Error ? error : new Error("mcp request failed");
 }

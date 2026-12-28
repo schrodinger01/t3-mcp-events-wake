@@ -37,6 +37,7 @@ import type { CfConfig } from "./config.ts";
 import type { WakeDelivery } from "./delivery.ts";
 import { matchExtraChannelTarget } from "./extra-channels.ts";
 import type { SetupOverrides, SqlStore } from "./sql-store.ts";
+import { markT3Stage, type T3Stage } from "./t3-setup-error.ts";
 import type { BridgeSession, RuntimeOptions, SyncResult } from "./worker-types.ts";
 import { asRecord, asString, isPlaceholderUuid, json, subscriptionLive } from "./worker-util.ts";
 
@@ -291,18 +292,25 @@ export class SyncEngine {
   async syncTick(): Promise<SyncResult> {
     let session: BridgeSession | undefined;
     let syncError = "";
+    let stage: T3Stage = "sync";
+    const generation = this.store.t3AuthGeneration();
     try {
       this.pruneIfDue();
       await this.delivery.drain();
+      stage = "connect";
       session = await this.deps.openSession();
-      await this.discoverEnvironment(session);
+      stage = "environment";
+      await this.discoverEnvironment(session, generation);
       await this.autoEnroll(session);
+      stage = "events_list";
       const listed = await session.listEvents();
       if (this.webhookReady(listed)) {
+        stage = "subscribe";
         await this.subscribeAll(session, listed);
         this.store.setMeta("active_ingress", "webhook");
         return { ingress: "webhook", auth: "ok" };
       }
+      stage = "poll";
       await this.pollPass(session, listed);
       this.store.setMeta("active_ingress", "poll");
       if (this.store.listRegistrations().length > 0) await this.armPoll();
@@ -319,10 +327,11 @@ export class SyncEngine {
         return { ingress: "skipped", auth: "reauth_required" };
       }
       syncError = "sync_failed";
+      markT3Stage(error, stage);
       throw error;
     } finally {
       try {
-        this.store.recordLastSync(iso(this.clock), syncError);
+        if (generation === this.store.t3AuthGeneration()) this.store.recordLastSync(iso(this.clock), syncError);
       } finally {
         await session?.close().catch(() => undefined);
       }
@@ -578,11 +587,16 @@ export class SyncEngine {
     this.logLine("auto-enroll skipped, t3_thread_list is unavailable");
   }
 
-  private async discoverEnvironment(session: BridgeSession): Promise<void> {
+  resetT3State(): void {
+    this.lastAutoEnrollAt = undefined;
+    this.notedListSkip = false;
+  }
+
+  private async discoverEnvironment(session: BridgeSession, generation: number): Promise<void> {
     if (!isPlaceholderUuid(this.live().environmentId)) return;
     if (!session.readEnvironment) return;
     const found = await session.readEnvironment();
-    if (!found.available) return;
+    if (!found.available || generation !== this.store.t3AuthGeneration()) return;
     const environmentId = found.environmentId?.trim() ?? "";
     if (environmentId.length === 0 || isPlaceholderUuid(environmentId)) return;
     const patch: SetupOverrides = { environmentId };

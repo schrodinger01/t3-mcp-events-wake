@@ -4,6 +4,9 @@ Behavior notes per release. Setup and reference docs describe only the current b
 
 ## Unreleased
 
+- Saving a different T3 MCP URL in Step 1 clears the old T3 OAuth state, environment id and label, subscriptions, and cursors. `POST /setup/api/t3/reset` does the same from the **Reset Step 1 Authorization** button.
+- Failures on `/oauth/start` and `/oauth/callback` report the failing stage and a sanitized upstream error. `GET /setup/api/state` includes the latest one as `t3Error`.
+- The optional wake secret on the `/mcp` OAuth consent page is a CSS-masked text input, so password managers do not fill it with a saved login password.
 - `npm run serve` runs the Cloudflare Worker runtime as a Node.js HTTP server with a local SQLite file. Deployment templates are in `deploy/vps/`.
 
 ## v0.9.2

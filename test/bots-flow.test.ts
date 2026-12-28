@@ -386,7 +386,7 @@ test("two bots approve a wake method, route, inbox, and ack only their own wakes
   const alphaChallenge = await pkceS256Challenge(ALPHA_VERIFIER);
   const alphaHtml = await (await runtime.fetch(new Request(authorizeUrl(alphaId, alphaChallenge, "state-a")))).text();
   assert.match(alphaHtml, /Where should this bot&#39;s wakes go\?/);
-  assert.match(alphaHtml, /name="wake_secret" type="password"/);
+  assert.match(alphaHtml, /name="wake_secret" type="text"/);
   const alphaApproved = await postConsent(runtime, alphaHtml, {
     password: ADMIN,
     wake: { kind: "bearer", url: A_URL, secret: SECRET_A, chatId: CHAT_A },
@@ -663,7 +663,7 @@ test("consent wake validation keeps fields and never echoes a secret before the 
   assert.match(invalidHtml, /<option value="bearer" selected>/);
   assert.match(invalidHtml, /value="http:\/\/bad\.example\/hook"/);
   assert.match(invalidHtml, /value="chat-a"/);
-  assert.match(invalidHtml, /name="wake_secret" type="password"[^>]*value=""/);
+  assert.match(invalidHtml, /name="wake_secret" type="text"[^>]*value=""/);
   assert.equal(invalidHtml.includes("secret-bot-a"), false);
   assert.equal(invalidHtml.includes("mcp_code_"), false);
   assert.match(invalid.headers.get("set-cookie") ?? "", /t3_wake_session=/);
