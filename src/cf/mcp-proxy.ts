@@ -3,7 +3,6 @@ import type { FetchLike } from "../webhook.ts";
 import type { CfConfig } from "./config.ts";
 
 const TARGET_NAME = /^[A-Za-z0-9._-]{1,64}$/;
-const WATCHED_TOOLS = new Set(["t3_thread_launch", "t3_thread_send"]);
 export const WAKE_REGISTER_CHANNEL_TOOL = "t3_wake_register_channel";
 export const WAKE_BIND_THREAD_TOOL = "t3_wake_bind_thread";
 export const WAKE_INBOX_TOOL = "t3_wake_inbox";
@@ -43,6 +42,7 @@ export type McpProxyRegistration = {
   title: string | null;
   link: string | null;
   webhookTarget: string | null;
+  binding?: boolean;
   caller?: McpProxyCaller;
 };
 
@@ -63,6 +63,15 @@ export type McpProxyHandlerOptions = {
   onUpstreamReauth: (status: 401 | 403) => void | Promise<void>;
   onAutoRegister: (registration: McpProxyRegistration) => void | Promise<void>;
   onSyntheticTool?: (name: string, args: Record<string, unknown>, caller: McpProxyCaller) => Promise<SyntheticToolOutcome>;
+  validateLaunchTarget?: (input: {
+    hasTarget: boolean;
+    rawTarget: unknown;
+    routeTarget: string | null;
+    caller: McpProxyCaller;
+    requireTarget: boolean;
+  }) =>
+    | { ok: true; webhookTarget: string | null; explicit: boolean }
+    | { ok: false; error: string; availableTargets: string[] };
   extraTargets?: readonly string[];
   verifyOAuthToken?: (token: string) => Promise<McpOAuthTokenCheck>;
   wwwAuthenticate?: string;
@@ -135,21 +144,21 @@ export async function handleMcpProxy(options: McpProxyHandlerOptions): Promise<R
   }
 
   let bodyText: string | undefined;
-  let rpc: RpcCall | undefined;
   let rewriteList = false;
   let mergeUpstream: ((text: string) => string) | undefined;
+  let watchedCalls: WatchedCall[] = [];
   if (method === "POST") {
     bodyText = await options.request.text();
     const denied = deniedPolicyResponse(bodyText, options.config.mcpProxyDenyTools);
     if (denied) return denied;
     rewriteList = bodyListsTools(bodyText);
-    const synthetic = await dispatchSynthetic(bodyText, options, caller);
-    if (synthetic?.kind === "done") return synthetic.response;
-    if (synthetic?.kind === "forward") {
-      bodyText = synthetic.body;
-      mergeUpstream = synthetic.merge;
+    const prepared = await prepareProxyPost(bodyText, route.target, options, caller);
+    watchedCalls = prepared.watched;
+    if (prepared.kind === "done") return prepared.response;
+    if (prepared.kind === "forward") {
+      bodyText = prepared.body;
+      mergeUpstream = prepared.merge;
     }
-    rpc = parseRpc(bodyText);
   }
 
   let upstream: Response;
@@ -172,27 +181,36 @@ export async function handleMcpProxy(options: McpProxyHandlerOptions): Promise<R
     return json({ error: "upstream_reauth_required" }, 502);
   }
 
-  const watched =
-    rpc?.method === "tools/call" && rpc.toolName !== undefined && WATCHED_TOOLS.has(rpc.toolName);
+  const requireLaunchTarget =
+    caller.kind === "static" && route.target === null && options.config.mcpProxyRequireTarget === true;
   const type = mediaType(upstream.headers.get("content-type"));
   if (rewriteList && type === "text/event-stream") {
     const text = await upstream.text();
-    const output = rewriteToolsListSse(text, options.config.mcpProxyDenyTools);
+    if (watchedCalls.length > 0) {
+      const satisfied = new Set<WatchedCall>();
+      for (const block of text.split(/\r?\n\r?\n/)) {
+        const data = sseData(block);
+        if (data) await registerResponses(data, watchedCalls, satisfied, options, caller);
+      }
+    }
+    const output = rewriteToolsListSse(text, options.config.mcpProxyDenyTools, requireLaunchTarget);
     return new Response(output, {
       status: upstream.status,
       headers: safeResponseHeaders(upstream.headers, { decoded: true, rewritten: output !== text }),
     });
   }
-  if (watched && type === "text/event-stream" && upstream.body) {
-    return streamRegistration(upstream, rpc, route.target, options, caller);
+  if (watchedCalls.length > 0 && type === "text/event-stream" && upstream.body) {
+    return streamRegistration(upstream, watchedCalls, options, caller);
   }
 
   if (type === "application/json") {
     const text = await upstream.text();
+    if (watchedCalls.length > 0) await registerResponses(text, watchedCalls, new Set(), options, caller);
     let output = text;
     if (mergeUpstream) output = mergeUpstream(output);
-    if (rewriteList) output = rewriteToolsListMessage(output, options.config.mcpProxyDenyTools) ?? output;
-    if (watched && rpc) await registerJson(output, rpc, route.target, options, caller);
+    if (rewriteList) {
+      output = rewriteToolsListMessage(output, options.config.mcpProxyDenyTools, requireLaunchTarget) ?? output;
+    }
     return new Response(output, {
       status: upstream.status,
       headers: safeResponseHeaders(upstream.headers, { decoded: true, rewritten: output !== text }),
@@ -204,18 +222,19 @@ export async function handleMcpProxy(options: McpProxyHandlerOptions): Promise<R
 
 function streamRegistration(
   upstream: Response,
-  rpc: RpcCall | undefined,
-  target: string | null,
+  watched: readonly WatchedCall[],
   options: McpProxyHandlerOptions,
   caller: McpProxyCaller,
 ): Response {
   const body = upstream.body;
-  if (!body || !rpc) {
+  if (!body || watched.length === 0) {
     return new Response(body, { status: upstream.status, headers: safeResponseHeaders(upstream.headers) });
   }
   const [toClient, toInspect] = body.tee();
+  const satisfied = new Set<WatchedCall>();
   const task = consumeSse(toInspect, async (data) => {
-    return registerJson(data, rpc, target, options, caller);
+    await registerResponses(data, watched, satisfied, options, caller);
+    return satisfied.size === watched.length;
   }).catch(() => {
     options.log?.("mcp proxy auto-register skipped");
   });
@@ -227,30 +246,61 @@ function streamRegistration(
   return new Response(toClient, { status: upstream.status, headers: safeResponseHeaders(upstream.headers) });
 }
 
-async function registerJson(
+async function registerResponses(
   text: string,
-  rpc: RpcCall,
-  target: string | null,
+  watched: readonly WatchedCall[],
+  satisfied: Set<WatchedCall>,
   options: McpProxyHandlerOptions,
   caller: McpProxyCaller,
-): Promise<boolean> {
+): Promise<void> {
+  if (watched.length === 0 || satisfied.size === watched.length) return;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
   } catch {
     options.log?.("mcp proxy auto-register skipped");
-    return false;
+    return;
   }
+  const batch = Array.isArray(parsed);
+  const items = jsonRpcItems(parsed);
+  for (const item of items) {
+    const record = asRecord(item);
+    if (!record || record.result === undefined) continue;
+    const open = watched.filter((call) => !satisfied.has(call));
+    if (open.length === 0) return;
+    const id = record.id;
+    let call =
+      typeof id === "string" || typeof id === "number" || id === null
+        ? open.find((candidate) => candidate.id === id)
+        : undefined;
+    if (!call && open.length === 1 && (!batch || items.length === 1)) call = open[0];
+    if (!call) continue;
+    const registered = await registerOne(item, call, options, caller);
+    if (registered || asRecord(record.result)?.isError === true) satisfied.add(call);
+  }
+}
+
+async function registerOne(
+  parsed: unknown,
+  call: WatchedCall,
+  options: McpProxyHandlerOptions,
+  caller: McpProxyCaller,
+): Promise<boolean> {
   try {
     const record = asRecord(parsed);
     if (!record || record.result === undefined) return false;
     if (asRecord(record.result)?.isError === true) return false;
-    const extracted = extractRegistration(record.result, rpc.arguments, options.config);
+    const extracted = extractRegistration(record.result, call.arguments, options.config);
     if (!extracted) {
       options.log?.("mcp proxy auto-register skipped");
       return false;
     }
-    await options.onAutoRegister({ ...extracted, webhookTarget: target, caller });
+    await options.onAutoRegister({
+      ...extracted,
+      webhookTarget: call.target,
+      binding: call.binding,
+      caller,
+    });
     return true;
   } catch {
     options.log?.("mcp proxy auto-register skipped");
@@ -392,7 +442,7 @@ function syntheticToolSchemas(): ToolSchema[] {
     {
       name: WAKE_STATUS_TOOL,
       description:
-        "Show this bot's wake method: name, whether the channel is configured or needsSecret, webhook host only, pendingWakes, lastWakeAt, and setupUrl. OAuth callers see channels they own. An OAuth caller that owns no channel gets bots as an empty list, ownsChannel false, defaultChannel with configured and host only, and nextSteps. When the default channel is configured, nextSteps says wakes already reach it and tells the person to open the setup page, go to Bots, and click Use the default channel for this Bot, with no copy and paste. When it is not configured, nextSteps says to open the setup page and finish Step 2. The static bearer may pass target or sees every extra channel and does not get those fields. The result never includes a webhook URL or secret.",
+        "Show this bot's wake method: name, whether the channel is configured or needsSecret, webhook host only, pendingWakes, lastWakeAt, setupUrl, fanOut, and routing rules (projectIds, titlePrefixes, hasProjectRules, hasTitlePrefixRules). OAuth callers see channels they own. An OAuth caller that owns no channel gets bots as an empty list, ownsChannel false, defaultChannel with configured and host only, and nextSteps. When the default channel is configured, nextSteps says wakes already reach it and tells the person to open the setup page, go to Bots, and click Use the default channel for this Bot, with no copy and paste. When it is not configured, nextSteps says to open the setup page and finish Step 2. The static bearer may pass target or sees every extra channel and does not get those fields. The result never includes a webhook URL or secret.",
       inputSchema: {
         type: "object",
         properties: {
@@ -403,22 +453,43 @@ function syntheticToolSchemas(): ToolSchema[] {
   ];
 }
 
-function rewriteToolsListMessage(text: string, deny: readonly string[]): string | undefined {
+function rewriteToolsListMessage(text: string, deny: readonly string[], requireLaunchTarget = false): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
   } catch {
     return undefined;
   }
-  if (!rewriteToolsListValue(parsed, deny)) return undefined;
+  if (!rewriteToolsListValue(parsed, deny, requireLaunchTarget)) return undefined;
   return JSON.stringify(parsed);
 }
 
-function rewriteToolsListValue(value: unknown, deny: readonly string[]): boolean {
+function augmentLaunchTool(tool: unknown, requireTarget: boolean): unknown {
+  const record = asRecord(tool);
+  if (!record || record.name !== "t3_thread_launch") return tool;
+  const schema = asRecord(record.inputSchema);
+  if (!schema) return tool;
+  const properties = { ...(asRecord(schema.properties) ?? {}) };
+  properties.target = {
+    type: "string",
+    description: requireTarget
+      ? "Required target channel. Static Bearer calls to /mcp t3_thread_launch must set target to a configured ready channel."
+      : "Optional target channel. When omitted, OAuth clients and /mcp/<name> keep automatic routing.",
+  };
+  const nextSchema: Record<string, unknown> = { ...schema, properties };
+  const existing = Array.isArray(schema.required)
+    ? schema.required.filter((item): item is string => typeof item === "string")
+    : [];
+  if (requireTarget) nextSchema.required = existing.includes("target") ? existing : [...existing, "target"];
+  else if (Array.isArray(schema.required)) nextSchema.required = existing;
+  return { ...record, inputSchema: nextSchema };
+}
+
+function rewriteToolsListValue(value: unknown, deny: readonly string[], requireLaunchTarget = false): boolean {
   if (Array.isArray(value)) {
     let changed = false;
     for (const item of value) {
-      if (rewriteToolsListValue(item, deny)) changed = true;
+      if (rewriteToolsListValue(item, deny, requireLaunchTarget)) changed = true;
     }
     return changed;
   }
@@ -439,18 +510,25 @@ function rewriteToolsListValue(value: unknown, deny: readonly string[]): boolean
     tools.push(tool);
     changed = true;
   }
+  for (let index = 0; index < tools.length; index += 1) {
+    const next = augmentLaunchTool(tools[index], requireLaunchTarget);
+    if (next !== tools[index]) {
+      tools[index] = next;
+      changed = true;
+    }
+  }
   result.tools = tools;
   return changed;
 }
 
-function rewriteToolsListSse(raw: string, deny: readonly string[]): string {
+function rewriteToolsListSse(raw: string, deny: readonly string[], requireLaunchTarget = false): string {
   const parts = raw.split(/(\r?\n\r?\n)/);
   const out: string[] = [];
   for (let i = 0; i < parts.length; i += 2) {
     const block = parts[i] ?? "";
     const sep = parts[i + 1] ?? "";
     const data = sseData(block);
-    const filtered = data ? rewriteToolsListMessage(data, deny) : undefined;
+    const filtered = data ? rewriteToolsListMessage(data, deny, requireLaunchTarget) : undefined;
     if (!filtered) {
       out.push(block, sep);
       continue;
@@ -498,42 +576,81 @@ async function runSynthetic(
   }
 }
 
-type SyntheticDispatch =
-  | { kind: "done"; response: Response }
-  | { kind: "forward"; body: string; merge: (upstreamText: string) => string };
+type WatchedCall = {
+  id: string | number | null;
+  toolName: "t3_thread_launch" | "t3_thread_send";
+  arguments?: Record<string, unknown>;
+  target: string | null;
+  binding: boolean;
+};
 
-async function dispatchSynthetic(
+type PreparedPost = {
+  watched: WatchedCall[];
+} & (
+  | { kind: "passthrough" }
+  | { kind: "done"; response: Response }
+  | { kind: "forward"; body: string; merge?: (upstreamText: string) => string }
+);
+
+function jsonRpcItems(parsed: unknown): unknown[] {
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+function rpcIdOf(record: Record<string, unknown>): string | number | null {
+  const id = record.id;
+  return typeof id === "string" || typeof id === "number" ? id : null;
+}
+
+async function prepareProxyPost(
   raw: string,
+  routeTarget: string | null,
   options: McpProxyHandlerOptions,
   caller: McpProxyCaller,
-): Promise<SyntheticDispatch | undefined> {
+): Promise<PreparedPost> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
   } catch {
-    return undefined;
+    return { kind: "passthrough", watched: [] };
   }
+  const items = jsonRpcItems(parsed);
   const batch = Array.isArray(parsed);
-  const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
-  const syntheticAt: number[] = [];
-  for (let index = 0; index < items.length; index += 1) {
-    if (syntheticCall(asRecord(items[index]))) syntheticAt.push(index);
-  }
-  if (syntheticAt.length === 0) return undefined;
   const localByIndex = new Map<number, Record<string, unknown>>();
-  for (const index of syntheticAt) {
+  const forwardItemByIndex = new Map<number, unknown>();
+  const watched: WatchedCall[] = [];
+  let stripped = false;
+  for (let index = 0; index < items.length; index += 1) {
     const record = asRecord(items[index]);
-    const call = syntheticCall(record);
-    if (!record || !call) continue;
-    const id = record.id;
-    const rpcId = typeof id === "string" || typeof id === "number" ? id : null;
-    localByIndex.set(index, toolEnvelope(rpcId, await runSynthetic(call, options, caller)));
+    if (!record) {
+      forwardItemByIndex.set(index, items[index]);
+      continue;
+    }
+    const synthetic = syntheticCall(record);
+    if (synthetic) {
+      localByIndex.set(index, toolEnvelope(rpcIdOf(record), await runSynthetic(synthetic, options, caller)));
+      continue;
+    }
+    const launch = prepareLaunch(record, routeTarget, options, caller);
+    if (launch?.kind === "reject") {
+      localByIndex.set(index, launch.envelope);
+      continue;
+    }
+    if (launch?.kind === "forward") {
+      if (launch.stripped) stripped = true;
+      forwardItemByIndex.set(index, launch.item);
+      watched.push(launch.watched);
+      continue;
+    }
+    const send = watchedSend(record, routeTarget);
+    if (send) watched.push(send);
+    forwardItemByIndex.set(index, items[index]);
   }
-  if (syntheticAt.length === items.length) {
+  if (localByIndex.size === items.length) {
     if (!batch) {
       const only = localByIndex.get(0);
       return {
         kind: "done",
+        watched,
         response: json(only ?? toolEnvelope(null, { isError: true, payload: { ok: false, error: "request failed" } }), 200),
       };
     }
@@ -542,13 +659,100 @@ async function dispatchSynthetic(
       const local = localByIndex.get(index);
       if (local) results.push(local);
     }
-    return { kind: "done", response: json(results, 200) };
+    return { kind: "done", watched, response: json(results, 200) };
   }
-  const forwardItems = items.filter((_, index) => !localByIndex.has(index));
+  if (localByIndex.size === 0 && !stripped) return { kind: "passthrough", watched };
+  const forwardItems: unknown[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    if (localByIndex.has(index)) continue;
+    forwardItems.push(forwardItemByIndex.get(index) ?? items[index]);
+  }
+  const body = batch ? JSON.stringify(forwardItems) : JSON.stringify(forwardItems[0] ?? null);
+  const merge =
+    localByIndex.size > 0 ? (upstreamText: string) => mergeSyntheticBatch(items, localByIndex, upstreamText) : undefined;
+  return { kind: "forward", body, ...(merge ? { merge } : {}), watched };
+}
+
+function prepareLaunch(
+  record: Record<string, unknown>,
+  routeTarget: string | null,
+  options: McpProxyHandlerOptions,
+  caller: McpProxyCaller,
+):
+  | { kind: "reject"; envelope: Record<string, unknown> }
+  | { kind: "forward"; item: unknown; stripped: boolean; watched: WatchedCall }
+  | undefined {
+  if (record.method !== "tools/call") return undefined;
+  const params = asRecord(record.params);
+  if (!params || params.name !== "t3_thread_launch") return undefined;
+  const id = rpcIdOf(record);
+  if (params.arguments !== undefined && !asRecord(params.arguments)) {
+    return {
+      kind: "reject",
+      envelope: toolEnvelope(id, { isError: true, payload: { ok: false, error: "arguments must be an object" } }),
+    };
+  }
+  const args = asRecord(params.arguments);
+  const hasTarget = Boolean(args && Object.prototype.hasOwnProperty.call(args, "target") && args.target !== undefined);
+  if (!options.validateLaunchTarget) {
+    return {
+      kind: "forward",
+      item: record,
+      stripped: false,
+      watched: { id, toolName: "t3_thread_launch", arguments: args, target: routeTarget, binding: false },
+    };
+  }
+  const check = options.validateLaunchTarget({
+    hasTarget,
+    rawTarget: hasTarget && args ? args.target : undefined,
+    routeTarget,
+    caller,
+    requireTarget: options.config.mcpProxyRequireTarget === true,
+  });
+  if (!check.ok) {
+    return {
+      kind: "reject",
+      envelope: toolEnvelope(id, {
+        isError: true,
+        payload: { ok: false, error: check.error, availableTargets: check.availableTargets },
+      }),
+    };
+  }
+  const hasTargetKey = Boolean(args && Object.prototype.hasOwnProperty.call(args, "target"));
+  let item: unknown = record;
+  let strippedArgs = args;
+  let stripped = false;
+  if (hasTargetKey && args) {
+    const nextArgs = { ...args };
+    delete nextArgs.target;
+    strippedArgs = nextArgs;
+    item = { ...record, params: { ...params, arguments: nextArgs } };
+    stripped = true;
+  }
   return {
     kind: "forward",
-    body: JSON.stringify(forwardItems),
-    merge: (upstreamText) => mergeSyntheticBatch(items, localByIndex, upstreamText),
+    item,
+    stripped,
+    watched: {
+      id,
+      toolName: "t3_thread_launch",
+      arguments: strippedArgs,
+      target: check.webhookTarget,
+      binding: check.explicit,
+    },
+  };
+}
+
+function watchedSend(record: Record<string, unknown>, routeTarget: string | null): WatchedCall | undefined {
+  if (record.method !== "tools/call") return undefined;
+  const params = asRecord(record.params);
+  if (!params || params.name !== "t3_thread_send") return undefined;
+  return {
+    id: rpcIdOf(record),
+    toolName: "t3_thread_send",
+    arguments: asRecord(params.arguments),
+    target: routeTarget,
+    binding: false,
   };
 }
 
@@ -649,16 +853,6 @@ function deniedPolicyResponse(raw: string, deny: readonly string[]): Response | 
     return json(errorFor(call.id), 200);
   }
   return undefined;
-}
-
-function parseRpc(raw: string): RpcCall | undefined {
-  try {
-    const record = asRecord(JSON.parse(raw) as unknown);
-    if (!record) return undefined;
-    return rpcFromRecord(record);
-  } catch {
-    return undefined;
-  }
 }
 
 function upstreamUrl(base: string, search: string): string {

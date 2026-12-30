@@ -1438,6 +1438,8 @@ details details > summary { font-weight: 600; }
     }
     var saveProxy = el("button", { type: "submit", className: "primary", text: t("saveProxy") });
     var rotate = el("button", { type: "button", className: "ghost", text: t("rotate") });
+    var requireTargetOn = check("proxy-require-target", t("proxyRequireTarget"), !!state.mcpProxyRequireTarget);
+    requireTargetOn.input.setAttribute("aria-describedby", "proxy-require-target-hint");
     var advanced = el("details", { id: "static-bearer" });
     if (oneTime) advanced.open = true;
     advanced.append(
@@ -1445,6 +1447,8 @@ details details > summary { font-weight: 600; }
       el("p", { className: "hint", text: t("staticBearerHint") }),
       el("p", { className: "hint", text: t("rotateWarn") }),
       secretBox,
+      requireTargetOn.wrap,
+      el("p", { id: "proxy-require-target-hint", className: "hint", text: t("proxyRequireTargetHint") }),
       el("div", { className: "actions" }, rotate)
     );
     var proxyForm = el("form", { method: "post", action: "/setup/api/proxy", "aria-labelledby": "step3-title" });
@@ -1468,7 +1472,8 @@ details details > summary { font-weight: 600; }
       api("/setup/api/proxy", {
         enableMcpProxy: proxyOn.input.checked,
         denyTools: denyList(),
-        rotateSecret: rotateSecret
+        rotateSecret: rotateSecret,
+        requireTarget: requireTargetOn.input.checked
       }).then(function (result) {
         saveProxy.disabled = false;
         rotate.disabled = false;

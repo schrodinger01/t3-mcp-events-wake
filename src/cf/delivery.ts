@@ -115,7 +115,8 @@ export class WakeDelivery {
     return false;
   }
 
-  private namedTargetReady(target: string): boolean {
+  namedTargetReady(target: string): boolean {
+    if (target.trim().length === 0) return false;
     const extra = this.extraByName(target);
     if (extra) return isChannelConfigured(this.channelOf(extra));
     return resolveCfWebhook(this.live(), target) !== undefined;
@@ -224,6 +225,7 @@ export class WakeDelivery {
     rawBody: Wake["body"] | DaemonPingBody | ReauthAlertBody,
     dedupKey: string,
   ): Promise<DeliveryResult | { outcome: "unresolved" }> {
+    if (target !== null && target.trim().length === 0) return { outcome: "unresolved" };
     const annotated = annotateThreadWake(rawBody, target ? this.extraByName(target) : undefined);
     const body = await this.enrichWakeBody(annotated, target);
     const timeoutMs = this.live().webhookTimeoutMs;
