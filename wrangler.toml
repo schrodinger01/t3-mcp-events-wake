@@ -60,3 +60,7 @@ ENABLE_MCP_PROXY = "false"
 # Optional comma-separated tool names removed from tools/list and rejected on tools/call. Configurable in /setup.
 # Unset or empty denies pull_request_merge, pull_request_create, and t3_project_delete.
 # MCP_PROXY_DENY_TOOLS = ""
+# Optional. "true", "1", or "yes" requires static Bearer t3_thread_launch on /mcp to name a
+# configured ready target. Recommended true for multi-bot static-bearer /mcp. Default false.
+# OAuth clients and /mcp/<name> keep automatic routing.
+# MCP_PROXY_REQUIRE_TARGET = "false"

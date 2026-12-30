@@ -37,6 +37,8 @@ export type CfConfig = {
   enableMcpProxy: boolean;
   mcpProxySecret: string;
   mcpProxyDenyTools: string[];
+  // Optional so existing CfConfig literals stay valid. Unset means false.
+  mcpProxyRequireTarget?: boolean;
   // Optional. Empty means the first /setup visitor can still claim the password.
   setupClaimCode?: string;
 };
@@ -205,6 +207,7 @@ export function parseCfConfig(env: CfEnv): CfConfig {
     enableMcpProxy: flag(envString(env, "ENABLE_MCP_PROXY")),
     mcpProxySecret: envString(env, "MCP_PROXY_SECRET") ?? "",
     mcpProxyDenyTools: denyToolsFrom(envString(env, "MCP_PROXY_DENY_TOOLS")),
+    mcpProxyRequireTarget: flag(envString(env, "MCP_PROXY_REQUIRE_TARGET")),
     setupClaimCode: envString(env, "SETUP_CLAIM_CODE") ?? "",
   };
 }

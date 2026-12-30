@@ -249,6 +249,7 @@ async function setupState(host: SetupApiHost): Promise<Response> {
     mcpProxyEnabled: config.enableMcpProxy,
     mcpProxySecretSet: config.mcpProxySecret.length > 0,
     mcpProxyDenyTools: config.mcpProxyDenyTools,
+    mcpProxyRequireTarget: config.mcpProxyRequireTarget === true,
     activeIngress: host.store.getMeta("active_ingress") ?? "idle",
     auth: host.store.authView(),
     t3Error: parseT3SetupError(host.store.getMeta(T3_SETUP_ERROR)),

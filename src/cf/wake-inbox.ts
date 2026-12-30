@@ -239,6 +239,11 @@ export type StatusChannel = {
   name: string;
   configured: boolean;
   host: string;
+  fanOut: boolean;
+  projectIds: string[];
+  titlePrefixes: string[];
+  hasProjectRules: boolean;
+  hasTitlePrefixRules: boolean;
 };
 
 export function statusToolResult(input: {
@@ -286,6 +291,11 @@ export function statusToolResult(input: {
       configured: described.configured,
       needsSecret: !described.configured,
       host: described.host,
+      fanOut: described.fanOut,
+      projectIds: described.projectIds,
+      titlePrefixes: described.titlePrefixes,
+      hasProjectRules: described.hasProjectRules,
+      hasTitlePrefixRules: described.hasTitlePrefixRules,
       pendingWakes: summary.pending,
       lastWakeAt: summary.lastAt,
     };

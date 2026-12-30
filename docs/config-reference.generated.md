@@ -27,6 +27,7 @@ Do not edit by hand. `test/agent-text-contract.test.ts` fails when this file dri
 | `MAX_FAILURES_PER_HOUR` | `src/config.ts` |
 | `MAX_SENDS_PER_HOUR` | `src/cf/config.ts`, `src/config.ts` |
 | `MCP_PROXY_DENY_TOOLS` | `src/cf/config.ts` |
+| `MCP_PROXY_REQUIRE_TARGET` | `src/cf/config.ts` |
 | `MCP_PROXY_SECRET` | `src/cf/config.ts` |
 | `MCP_REQUEST_TIMEOUT_MS` | `src/config.ts` |
 | `OAUTH_CALLBACK_PORT` | `src/config.ts` |

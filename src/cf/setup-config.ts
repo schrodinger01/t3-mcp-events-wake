@@ -209,6 +209,9 @@ export async function setupProxy(host: SetupApiHost, request: Request): Promise<
   if (body.rotateSecret !== undefined && typeof body.rotateSecret !== "boolean") {
     return json({ error: "rotateSecret must be a boolean" }, 400);
   }
+  if (body.requireTarget !== undefined && typeof body.requireTarget !== "boolean") {
+    return json({ error: "requireTarget must be a boolean" }, 400);
+  }
   const denyTools = Array.isArray(body.denyTools)
     ? [...new Set(body.denyTools.map((item) => item.trim()).filter((item) => item.length > 0))]
     : undefined;
@@ -219,6 +222,7 @@ export async function setupProxy(host: SetupApiHost, request: Request): Promise<
   const existingDedicated = (saved.mcpProxySecret?.length ?? 0) > 0 || (envSecret.length > 0 && !envIsAdminFallback);
   const patch: SetupOverrides = { enableMcpProxy: body.enableMcpProxy };
   if (denyTools) patch.mcpProxyDenyTools = denyTools;
+  if (typeof body.requireTarget === "boolean") patch.mcpProxyRequireTarget = body.requireTarget;
   let generated: string | undefined;
   if ((body.enableMcpProxy && !existingDedicated) || body.rotateSecret === true) {
     generated = randomHex(32);

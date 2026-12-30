@@ -409,6 +409,7 @@ export class WakeBridgeRuntime {
     const enableMcpProxy = saved.enableMcpProxy ?? base.enableMcpProxy;
     const mcpProxySecret = present(saved.mcpProxySecret) ?? base.mcpProxySecret;
     const mcpProxyDenyTools = saved.mcpProxyDenyTools ?? base.mcpProxyDenyTools;
+    const mcpProxyRequireTarget = saved.mcpProxyRequireTarget ?? base.mcpProxyRequireTarget ?? false;
     const environmentIds = [...base.enrollment.environmentIds];
     const savedEnvironment = present(saved.environmentId);
     const savedEnvironmentValid = savedEnvironment !== undefined && !isPlaceholderUuid(savedEnvironment);
@@ -427,6 +428,7 @@ export class WakeBridgeRuntime {
       enableMcpProxy,
       mcpProxySecret,
       mcpProxyDenyTools,
+      mcpProxyRequireTarget,
       enrollment: {
         projectIds: base.enrollment.projectIds,
         titlePrefixes: base.enrollment.titlePrefixes,
@@ -565,6 +567,7 @@ export class WakeBridgeRuntime {
       onUpstreamReauth: (status) => this.noteReauth(status),
       onAutoRegister: (registration) => this.tools.autoRegisterFromProxy(registration),
       onSyntheticTool: (name, args, caller) => this.tools.syntheticMcpTool(name, args, caller),
+      validateLaunchTarget: (input) => this.tools.validateLaunchTarget(input),
       extraTargets: this.store.getExtraChannels().map((channel) => channel.name),
       verifyOAuthToken: async (token) => {
         const check = await verifyMcpOAuthAccessToken(token, this.store, this.clock.now());

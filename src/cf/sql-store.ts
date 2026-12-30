@@ -91,6 +91,7 @@ export type SetupOverrides = {
   enableMcpProxy?: boolean;
   mcpProxySecret?: string;
   mcpProxyDenyTools?: string[];
+  mcpProxyRequireTarget?: boolean;
 };
 
 const SETUP_T3_MCP_URL = "setup:t3_mcp_url";
@@ -105,6 +106,7 @@ const SETUP_AUTO_ENROLL_ALL = "setup:auto_enroll_all";
 const SETUP_ENABLE_MCP_PROXY = "setup:enable_mcp_proxy";
 const SETUP_MCP_PROXY_SECRET = "setup:mcp_proxy_secret";
 const SETUP_MCP_PROXY_DENY_TOOLS = "setup:mcp_proxy_deny_tools";
+const SETUP_MCP_PROXY_REQUIRE_TARGET = "setup:mcp_proxy_require_target";
 const SETUP_PASSWORD_HASH = "setup:password_hash";
 const SETUP_SESSION_KEY = "setup:session_key";
 const SETUP_PASSWORD_CREATED_AT = "setup:password_created_at";
@@ -1146,6 +1148,9 @@ export class SqlStore implements McpOAuthStore {
       const denyTools = parseDenyTools(denyRaw);
       if (denyTools) result.mcpProxyDenyTools = denyTools;
     }
+    const mcpProxyRequireTarget = this.getMeta(SETUP_MCP_PROXY_REQUIRE_TARGET);
+    if (mcpProxyRequireTarget === "true") result.mcpProxyRequireTarget = true;
+    else if (mcpProxyRequireTarget === "false") result.mcpProxyRequireTarget = false;
     return result;
   }
 
@@ -1165,6 +1170,9 @@ export class SqlStore implements McpOAuthStore {
     if (patch.mcpProxySecret !== undefined) this.setMeta(SETUP_MCP_PROXY_SECRET, patch.mcpProxySecret);
     if (patch.mcpProxyDenyTools !== undefined) {
       this.setMeta(SETUP_MCP_PROXY_DENY_TOOLS, JSON.stringify(patch.mcpProxyDenyTools));
+    }
+    if (patch.mcpProxyRequireTarget !== undefined) {
+      this.setMeta(SETUP_MCP_PROXY_REQUIRE_TARGET, patch.mcpProxyRequireTarget ? "true" : "false");
     }
   }
 

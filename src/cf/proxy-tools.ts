@@ -6,7 +6,7 @@ import { contextFromArgs, registerNextSteps, resolveAutoWebhookTarget } from "./
 import { isChannelConfigured, isReceiverKind } from "./channels.ts";
 import { resolveCfWebhook, type CfConfig } from "./config.ts";
 import type { WakeDelivery } from "./delivery.ts";
-import { extraChannelView, prepareExtraChannel, uniqueChannelName } from "./extra-channels.ts";
+import { extraChannelView, prepareExtraChannel, uniqueChannelName, type ExtraChannel } from "./extra-channels.ts";
 import type { ConsentWakeDraft, ConsentWakeSave } from "./mcp-oauth-server.ts";
 import {
   WAKE_ACK_TOOL,
@@ -19,7 +19,7 @@ import {
   type SyntheticToolOutcome,
 } from "./mcp-proxy.ts";
 import type { SqlStore } from "./sql-store.ts";
-import { ackToolResult, inboxToolResult, statusToolResult } from "./wake-inbox.ts";
+import { ackToolResult, inboxToolResult, statusToolResult, type StatusChannel } from "./wake-inbox.ts";
 import type { RuntimeOptions } from "./worker-types.ts";
 import { subscriptionLive } from "./worker-util.ts";
 
@@ -43,11 +43,23 @@ function hostOf(url: string): string {
   }
 }
 
+export type LaunchTargetValidation =
+  | { ok: true; webhookTarget: string | null; explicit: boolean }
+  | { ok: false; error: string; availableTargets: string[] };
+
+function launchTargetError(message: string, availableTargets: string[]): LaunchTargetValidation {
+  const suffix =
+    availableTargets.length > 0
+      ? `. Pass target set to one of the ready channels: ${availableTargets.join(", ")}.`
+      : ". No ready wake channels are configured yet; configure a channel in /setup or via t3_wake_register_channel first.";
+  return { ok: false, error: `${message}${suffix}`, availableTargets };
+}
+
 export type ProxyToolsDeps = {
   store: SqlStore;
   clock: Clock;
   scheduleAlarm: RuntimeOptions["scheduleAlarm"];
-  delivery: Pick<WakeDelivery, "defaultChannel" | "extraByName" | "deliverPing">;
+  delivery: Pick<WakeDelivery, "defaultChannel" | "extraByName" | "deliverPing" | "namedTargetReady">;
   live(): CfConfig;
   logLine(line: string): void;
 };
@@ -276,6 +288,73 @@ export class ProxyTools {
     return { isError: false, payload: { ok: true, threadId, environmentId, target } };
   }
 
+  validateLaunchTarget(input: {
+    hasTarget: boolean;
+    rawTarget: unknown;
+    routeTarget: string | null;
+    caller: McpProxyCaller;
+    requireTarget: boolean;
+  }): LaunchTargetValidation {
+    const availableTargets = this.readyLaunchTargets(input.caller);
+    if (input.hasTarget && input.rawTarget !== undefined) {
+      if (typeof input.rawTarget !== "string" || input.rawTarget.trim().length === 0) {
+        return launchTargetError("target must be a non-empty channel name", availableTargets);
+      }
+      const trimmed = input.rawTarget.trim();
+      if (trimmed === "default") return launchTargetError("unknown target", availableTargets);
+      const extra = this.delivery.extraByName(trimmed);
+      if (extra) {
+        if (input.caller.kind === "oauth" && (extra.ownerClientId ?? null) !== input.caller.clientId) {
+          return launchTargetError("channel owned by another client", availableTargets);
+        }
+        if (!this.delivery.namedTargetReady(trimmed)) {
+          return launchTargetError("target channel is not configured (needs secret)", availableTargets);
+        }
+        return { ok: true, webhookTarget: trimmed, explicit: true };
+      }
+      if (Object.hasOwn(this.live().webhookTargets, trimmed)) {
+        if (!this.delivery.namedTargetReady(trimmed)) {
+          return launchTargetError("target channel is not configured", availableTargets);
+        }
+        return { ok: true, webhookTarget: trimmed, explicit: true };
+      }
+      return launchTargetError("unknown target", availableTargets);
+    }
+    if (input.routeTarget !== null) return { ok: true, webhookTarget: input.routeTarget, explicit: false };
+    if (input.caller.kind === "oauth") return { ok: true, webhookTarget: null, explicit: false };
+    if (input.requireTarget) {
+      return launchTargetError("target is required for t3_thread_launch on static /mcp", availableTargets);
+    }
+    return { ok: true, webhookTarget: null, explicit: false };
+  }
+
+  private readyLaunchTargets(caller: McpProxyCaller): string[] {
+    const ready: string[] = [];
+    const extras = this.store.getExtraChannels();
+    const shadowed = new Set(extras.map((channel) => channel.name));
+    for (const channel of extras) {
+      if (channel.name === "default") continue;
+      if (caller.kind === "oauth" && (channel.ownerClientId ?? null) !== caller.clientId) continue;
+      if (!isChannelConfigured(this.channelConfig(channel))) continue;
+      ready.push(channel.name);
+    }
+    for (const name of Object.keys(this.live().webhookTargets)) {
+      if (name === "default" || shadowed.has(name)) continue;
+      if (resolveCfWebhook(this.live(), name) === undefined) continue;
+      ready.push(name);
+    }
+    return ready;
+  }
+
+  private channelConfig(channel: Pick<ExtraChannel, "kind" | "url" | "secret" | "chatId">) {
+    return {
+      kind: channel.kind,
+      url: channel.url,
+      secret: channel.secret,
+      ...(channel.chatId ? { chatId: channel.chatId } : {}),
+    };
+  }
+
   private knownProxyWakeTarget(target: string): boolean {
     if (Object.hasOwn(this.live().webhookTargets, target)) return true;
     return this.delivery.extraByName(target) !== undefined;
@@ -294,19 +373,49 @@ export class ProxyTools {
     return base.startsWith("https://") ? `${base}/setup` : undefined;
   }
 
-  private describeWakeTarget(name: string): { name: string; configured: boolean; host: string } | undefined {
+  private describeWakeTarget(name: string): StatusChannel | undefined {
     if (name === "default") {
       const channel = this.delivery.defaultChannel();
-      return { name: "default", configured: isChannelConfigured(channel), host: hostOf(channel.url) };
+      return {
+        name: "default",
+        configured: isChannelConfigured(channel),
+        host: hostOf(channel.url),
+        fanOut: false,
+        projectIds: [],
+        titlePrefixes: [],
+        hasProjectRules: false,
+        hasTitlePrefixRules: false,
+      };
     }
     const extra = this.delivery.extraByName(name);
     if (extra) {
       const view = extraChannelView(extra);
-      return { name: extra.name, configured: view.configured, host: view.webhookHost };
+      return {
+        name: extra.name,
+        configured: view.configured,
+        host: view.webhookHost,
+        fanOut: view.fanOut,
+        projectIds: view.projectIds,
+        titlePrefixes: view.titlePrefixes,
+        hasProjectRules: view.projectIds.length > 0,
+        hasTitlePrefixRules: view.titlePrefixes.length > 0,
+      };
     }
     if (!Object.hasOwn(this.live().webhookTargets, name)) return undefined;
     const delivery = resolveCfWebhook(this.live(), name);
-    return { name, configured: delivery !== undefined, host: delivery ? hostOf(delivery.url) : "" };
+    const projectIds = Object.entries(this.live().webhookTargetByProject)
+      .filter(([, target]) => target === name)
+      .map(([projectId]) => projectId);
+    return {
+      name,
+      configured: delivery !== undefined,
+      host: delivery ? hostOf(delivery.url) : "",
+      fanOut: false,
+      projectIds,
+      titlePrefixes: [],
+      hasProjectRules: projectIds.length > 0,
+      hasTitlePrefixRules: false,
+    };
   }
 
   private defaultChannelStatus(): { configured: boolean; host: string } {
