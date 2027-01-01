@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kit_version": "1.0.0",
+  "project": "t3-mcp-events-wake",
+  "stack": "node-ts",
+  "with_mq": false,
+  "with_eval": false,
+  "managed_files": [
+    "scripts/gate-core/gate_lib.py",
+    "scripts/gate-core/run-gate.sh",
+    "scripts/ops/init-agent-ops.sh",
+    "scripts/ops/install-pre-push-guard.sh",
+    "scripts/ops/mq-worker-loop.sh",
+    "scripts/ops/mq_notify.py",
+    "scripts/ops/prune_merged_prs.py"
+  ]
+}
